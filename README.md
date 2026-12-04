@@ -487,6 +487,13 @@ Know the limits before relying on it:
 full flow and the trust model, and
 [examples/x402_demo](examples/x402_demo) is a testnet demo.
 
+### MCP server
+
+`pip install "bridle-sdk[mcp]"` adds `bridle-mcp`, an MCP server that gives
+an AI agent read-only policy tools and, if you opt in, `pay` and
+`fetch_paid_url`. Each runs through the same on-chain check. Setup is in
+[sdk/README.md](sdk/README.md#mcp-server).
+
 ## Testing
 
 ```bash

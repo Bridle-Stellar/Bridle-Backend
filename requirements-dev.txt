@@ -7,3 +7,5 @@ pytest-cov>=5,<8
 ruff>=0.6,<1
 mypy>=1.10,<3
 pip-audit>=2.7,<3
+# For testing and type-checking the SDK's MCP server (bridle-sdk[mcp]).
+mcp>=2.3,<3

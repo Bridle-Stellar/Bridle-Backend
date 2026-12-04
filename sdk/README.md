@@ -88,3 +88,58 @@ The API key goes only to the relay, never to the paid API. Bridle gates
 and records x402 payments but does not settle them, so it cannot stop
 other code holding the agent's key from paying directly. The backend's
 `docs/X402_DESIGN.md` covers the protocol sources and trust model.
+
+## MCP server
+
+`bridle-sdk[mcp]` adds `bridle-mcp`, a [Model Context Protocol](https://modelcontextprotocol.io)
+server (stdio) built on the official MCP Python SDK 2.x. It gives an AI
+agent these tools:
+
+| Tool | What it does | Registered |
+|---|---|---|
+| `get_policy` | On-chain policy: allowlist, caps, kill switch, today's spend | always |
+| `get_spend_summary` | Spent, cap and remaining for today | always |
+| `list_transactions` | Recent payment attempts and rejection reasons | always |
+| `pay` | `BridleClient.pay_async()` | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
+| `fetch_paid_url` | `BridleClient.fetch_async()` (GET, pays x402 up to a required `max_amount`) | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
+
+```bash
+pip install "bridle-sdk[mcp]"
+```
+
+Configuration is read from the environment only, so the agent's secret key
+and the API key never pass through the model or appear as tool arguments:
+
+| Variable | |
+|---|---|
+| `BRIDLE_RELAY_URL` | Required |
+| `BRIDLE_API_KEY` | The relay API key |
+| `BRIDLE_MCP_ENABLE_PAYMENTS` | `true` to register `pay` and `fetch_paid_url`. Off by default. |
+| `BRIDLE_AGENT_SECRET_KEY`, `BRIDLE_CONTRACT_ID`, `BRIDLE_NETWORK_PASSPHRASE` | Required when payments are on. The contract and network are pinned, as recommended above. |
+
+Claude Code:
+
+```bash
+claude mcp add bridle -e BRIDLE_RELAY_URL=https://your-bridle-instance -e BRIDLE_API_KEY=brdl_... -- bridle-mcp
+```
+
+Claude Desktop (`claude_desktop_config.json`; use the absolute path of
+`bridle-mcp` in your environment):
+
+```json
+{
+  "mcpServers": {
+    "bridle": {
+      "command": "/absolute/path/to/bridle-mcp",
+      "env": {"BRIDLE_RELAY_URL": "https://your-bridle-instance", "BRIDLE_API_KEY": "brdl_..."}
+    }
+  }
+}
+```
+
+What protects the money is the Bridle contract, not the MCP host: every
+payment goes through the same on-chain check and verify-before-signing as
+`pay()`. The payment tools carry MCP annotations (`destructive_hint`,
+`read_only_hint=False`), but the MCP spec calls annotations hints, so do
+not rely on a host to ask before calling them. A rejection comes back as a
+tool error with the contract's reason.

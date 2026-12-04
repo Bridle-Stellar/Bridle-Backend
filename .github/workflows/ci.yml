@@ -72,6 +72,10 @@ jobs:
         run: python -c "import importlib.util as u, sys; sys.exit(any(u.find_spec(m) for m in ('fastapi', 'sqlalchemy', 'app')))"
       - name: Test
         run: python -m pytest -p no:cacheprovider tests
+      - name: Test the MCP server extra
+        run: |
+          pip install ".[mcp]"
+          python -m pytest -p no:cacheprovider tests/test_mcp_server.py
 
   audit:
     name: dependency audit
