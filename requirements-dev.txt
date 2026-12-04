@@ -1,0 +1,9 @@
+# Development, test and CI tools, on top of the runtime set.
+# Hash-pinned in requirements-dev.lock.
+-r requirements.txt
+pytest>=8.2,<10
+pytest-asyncio>=0.23,<2
+pytest-cov>=5,<8
+ruff>=0.6,<1
+mypy>=1.10,<3
+pip-audit>=2.7,<3
