@@ -37,3 +37,27 @@ def build_unsigned_entry(contract_id: str, function_name: str, args: list, autho
         address_v2=address_credentials,
     )
     return stellar_xdr.SorobanAuthorizationEntry(root_invocation=invocation, credentials=credentials).to_xdr()
+
+
+def build_payment_transaction(
+    asset: str, agent: str, pay_to: str, amount: int, *, source: str | None = None, extra_op: bool = False
+) -> tuple[str, str]:
+    """An x402 payment transaction as the relay's /relay/x402/prepare returns
+    it: one transfer(agent, pay_to, amount) on `asset`, its unsigned auth
+    entry inside, unsigned envelope. Returns (envelope_xdr, entry_xdr)."""
+    from stellar_sdk import Account, Keypair, TransactionBuilder, scval
+
+    entry_xdr = build_unsigned_entry(
+        asset, "transfer", [scval.to_address(agent), scval.to_address(pay_to), scval.to_int128(amount)], authorizer=agent
+    )
+    entry = stellar_xdr.SorobanAuthorizationEntry.from_xdr(entry_xdr)
+    builder = TransactionBuilder(Account(source or Keypair.random().public_key, 0), TEST_NETWORK_PASSPHRASE, base_fee=100)
+    builder.append_invoke_contract_function_op(
+        contract_id=asset,
+        function_name="transfer",
+        parameters=[scval.to_address(agent), scval.to_address(pay_to), scval.to_int128(amount)],
+        auth=[entry],
+    )
+    if extra_op:
+        builder.append_bump_sequence_op(1)
+    return builder.set_timeout(60).build().to_xdr(), entry_xdr

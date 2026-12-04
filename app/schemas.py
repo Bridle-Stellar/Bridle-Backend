@@ -94,6 +94,55 @@ class RelayPaymentResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# x402 authorization (see docs/X402_DESIGN.md)
+# ---------------------------------------------------------------------------
+# For paying an x402-protected API: Bridle checks and records the spend
+# on-chain, and the transfer itself is settled by the API's facilitator,
+# not by this relay.
+
+
+class X402PrepareRequest(BaseModel):
+    agent_public_key: str = Field(description="Stellar address (G...) of the registered agent paying.")
+    pay_to: str = Field(description="`payTo` from the x402 payment requirement.")
+    amount: str = Field(description="`amount` from the x402 payment requirement, in the asset's smallest unit.")
+    asset: str = Field(description="`asset` from the x402 payment requirement: a SEP-41 token contract address (C...).")
+    max_timeout_seconds: int = Field(
+        default=60, ge=1, le=3600, description="`maxTimeoutSeconds` from the requirement; bounds the payment entry's lifetime."
+    )
+    resource: str | None = Field(default=None, description="The URL being paid for, for the log.")
+
+
+class X402Prepared(BaseModel):
+    network_passphrase: str
+    spend_auth_entry_xdr: str = Field(description="Unsigned check_and_record_spend entry. Sign it and send it to /relay/x402/authorize.")
+    spend_valid_until_ledger: int
+    payment_transaction_xdr: str = Field(
+        description="Unsigned TransactionEnvelope for the x402 payload: one transfer(agent, pay_to, amount) on asset. Sign only its auth entry, and only after /relay/x402/authorize approves."
+    )
+    payment_auth_entry_xdr: str = Field(description="The unsigned auth entry inside payment_transaction_xdr.")
+    payment_valid_until_ledger: int
+
+
+class X402AuthorizeRequest(BaseModel):
+    agent_public_key: str
+    pay_to: str
+    amount: str
+    asset: str
+    resource: str | None = None
+    spend_auth_entry_xdr: str = Field(description="The signed check_and_record_spend entry from /relay/x402/prepare.")
+
+
+class X402AuthorizeResponse(BaseModel):
+    status: PaymentStatus
+    transaction_id: str = Field(description="Log row for this attempt (see /transactions/{id}).")
+    contract_tx_hash: str | None = Field(
+        default=None, description="Tx hash of the on-chain check_and_record_spend call that recorded this spend."
+    )
+    spent_today: float | None = None
+    remaining_today: float | None = None
+
+
+# ---------------------------------------------------------------------------
 # Transaction log API
 # ---------------------------------------------------------------------------
 

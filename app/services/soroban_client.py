@@ -30,6 +30,7 @@ rationale carried over from the contract's README.
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import cast
@@ -175,6 +176,13 @@ class PreparedAuthorization:
 
 
 @dataclass(frozen=True)
+class PreparedX402Payment:
+    transaction_xdr: str  # unsigned TransactionEnvelope; its auth entry is unsigned too
+    entry_xdr: str  # the same unsigned entry, for the agent to verify and sign
+    valid_until_ledger: int
+
+
+@dataclass(frozen=True)
 class DecodedInvocation:
     """What a signed (or unsigned) SorobanAuthorizationEntry actually
     commits to — used to cross-check a request's plaintext fields against
@@ -281,6 +289,42 @@ class SorobanContractClient:
             function_name=TOKEN_FN_TRANSFER,
             parameters=[scval.to_address(agent), scval.to_address(destination), scval.to_int128(amount)],
             authorizer=agent,
+        )
+
+    async def prepare_x402_payment(self, agent: str, pay_to: str, asset: str, amount: int, max_timeout_seconds: int) -> PreparedX402Payment:
+        """The transaction an x402 Stellar "exact" payment carries: one
+        invokeHostFunction calling transfer(agent, pay_to, amount) on `asset`,
+        simulated and assembled, with the agent's authorization entry still
+        unsigned. See docs/X402_DESIGN.md.
+
+        The source account is a throwaway one, never the agent: with the agent
+        as source, simulation would return source-account credentials that
+        only an envelope signature satisfies, and the facilitator rebuilds the
+        envelope with its own source."""
+        source = Account(Keypair.random().public_key, sequence=0)
+        tx = (
+            TransactionBuilder(source, self._settings.network_passphrase, base_fee=DEFAULT_BASE_FEE)
+            .append_invoke_contract_function_op(
+                contract_id=asset,
+                function_name=TOKEN_FN_TRANSFER,
+                parameters=[scval.to_address(agent), scval.to_address(pay_to), scval.to_int128(amount)],
+            )
+            .set_timeout(max_timeout_seconds)
+            .build()
+        )
+        sim = await self._server.simulate_transaction(tx)
+        if sim.error or not sim.results:
+            raise SorobanCallError(f"x402 transfer simulation failed: {sim.error}")
+        entry_xdr = _find_unsigned_entry_for(sim.results[0].auth or [], agent)
+        if entry_xdr is None:
+            raise SorobanCallError("Simulating the x402 transfer did not request an authorization entry from the agent.")
+        assembled = await self._server.prepare_transaction(tx, sim)
+        # x402 bounds the entry's lifetime by the requirement's maxTimeoutSeconds (~5s ledgers).
+        ledgers = min(self._settings.auth_entry_validity_ledgers, max(1, math.ceil(max_timeout_seconds / 5)))
+        return PreparedX402Payment(
+            transaction_xdr=assembled.to_xdr(),
+            entry_xdr=entry_xdr,
+            valid_until_ledger=sim.latest_ledger + ledgers,
         )
 
     async def submit_check_and_record_spend(self, signed_entry_xdr: str) -> SpendAuthorization:

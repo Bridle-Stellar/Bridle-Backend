@@ -38,6 +38,7 @@ from app.services.soroban_client import (
     PolicyState,
     PolicyView,
     PreparedAuthorization,
+    PreparedX402Payment,
     SpendAuthorization,
     SpendStatus,
 )
@@ -159,6 +160,27 @@ class FakeSorobanClient:
             authorizer=agent,
         )
         return PreparedAuthorization(entry_xdr=entry_xdr, valid_until_ledger=TEST_VALID_UNTIL_LEDGER)
+
+    async def prepare_x402_payment(self, agent, pay_to, asset, amount, max_timeout_seconds) -> PreparedX402Payment:
+        """Same shape as the real one: one transfer op, unsigned entry inside, unsigned envelope."""
+        from stellar_sdk import Account, TransactionBuilder, scval
+
+        from app.services.soroban_client import TOKEN_FN_TRANSFER
+
+        params = [scval.to_address(agent), scval.to_address(pay_to), scval.to_int128(amount)]
+        entry_xdr = build_unsigned_entry(asset, TOKEN_FN_TRANSFER, params, authorizer=agent)
+        tx = (
+            TransactionBuilder(Account(Keypair.random().public_key, 0), TEST_NETWORK_PASSPHRASE, base_fee=100)
+            .append_invoke_contract_function_op(
+                contract_id=asset,
+                function_name=TOKEN_FN_TRANSFER,
+                parameters=params,
+                auth=[stellar_xdr.SorobanAuthorizationEntry.from_xdr(entry_xdr)],
+            )
+            .set_timeout(max_timeout_seconds)
+            .build()
+        )
+        return PreparedX402Payment(transaction_xdr=tx.to_xdr(), entry_xdr=entry_xdr, valid_until_ledger=TEST_VALID_UNTIL_LEDGER)
 
     async def submit_check_and_record_spend(self, signed_entry_xdr: str) -> SpendAuthorization:
         self.spend_calls.append(signed_entry_xdr)
