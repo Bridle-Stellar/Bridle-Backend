@@ -8,7 +8,7 @@ select = ["E", "F", "W", "I", "B", "UP"]
 ignore = [
     "E501",  # long lines are allowed where a FastAPI decorator or SQL expression reads better on one line
     "B008",  # Depends()/Query() in defaults is FastAPI's documented idiom
-    "UP017", # keep timezone.utc: the SDK still supports Python 3.9
+    "UP017", # keep timezone.utc: the SDK supports Python 3.10, and datetime.UTC is 3.11+
     "UP042", # str+Enum (not StrEnum) is deliberate: str(member) and DB values stay as they are
 ]
 

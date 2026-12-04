@@ -11,6 +11,11 @@ From the repo root (editable, for local development against this backend):
 pip install -e sdk/
 ```
 
+Requires Python 3.10+ and `stellar-sdk` 15.0.0+ (the first release that
+decodes the `SOROBAN_CREDENTIALS_ADDRESS_V2` authorization entries the relay
+returns). CI tests the SDK on its own, without the server's dependencies, on
+Python 3.10 through 3.13. Not yet published to PyPI.
+
 ## Usage
 
 ```python
