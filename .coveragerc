@@ -1,0 +1,10 @@
+# Coverage for `pytest --cov`. CI fails below fail_under.
+# Raise fail_under when coverage goes up; never lower it to make a PR pass.
+[run]
+source = app, sdk/bridle_sdk
+branch = false
+
+[report]
+fail_under = 79
+show_missing = true
+skip_covered = true

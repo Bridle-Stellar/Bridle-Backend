@@ -139,8 +139,8 @@ Bridle Frontend (dashboard) ── reads only ──▶ /transactions/*, GET /po
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # or .venv\Scripts\activate on Windows
-pip install -r requirements.txt
-pip install -e sdk/          # optional, for local SDK development
+pip install --require-hashes -r requirements.lock
+pip install --no-deps -e sdk/  # optional, for local SDK development
 
 cp .env.example .env
 # edit .env: at minimum set BRIDLE_CONTRACT_ID and RELAYER_SECRET_KEY
@@ -334,14 +334,39 @@ See `sdk/README.md` for the async variant and install instructions.
 ## Testing
 
 ```bash
-pip install -r requirements.txt   # includes pytest, pytest-asyncio
-pip install -e sdk/
-pytest
-ruff check .                      # same lint CI runs
+pip install --require-hashes -r requirements-dev.lock   # exact, hash-pinned versions CI uses
+pip install --no-deps -e sdk/
+ruff check . && ruff format --check .
+mypy
+pytest --cov
 ```
 
-CI (`.github/workflows/ci.yml`) runs both on Python 3.11 and 3.12 for every
-push to `main` and every pull request.
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull
+request:
+
+- **backend** (Python 3.11, 3.12, 3.13): `ruff check`, `ruff format --check`,
+  `mypy` (config in `mypy.ini`), and `pytest --cov`, which fails below the
+  floor in `.coveragerc`.
+- **sdk** (Python 3.10, 3.11, 3.12, 3.13): installs *only* `sdk/` and its
+  `test` extra, checks that no server dependency is present, and runs
+  `sdk/tests/`. This is what backs the SDK's `requires-python = ">=3.10"`.
+- **dependency audit**: `pip-audit` against both lock files.
+
+### Dependencies
+
+`requirements.txt` (runtime) and `requirements-dev.txt` (tools) hold
+readable version ranges. `requirements.lock` and `requirements-dev.lock`
+are the exact, hash-pinned sets that CI installs. After changing a range,
+regenerate both locks with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv pip compile requirements.txt --universal --python-version 3.11 --generate-hashes --no-header -o requirements.lock
+uv pip compile requirements-dev.txt --universal --python-version 3.11 --generate-hashes --no-header -o requirements-dev.lock
+```
+
+(The two-line comment at the top of each lock says the same; keep it when
+regenerating.) Dependabot opens weekly PRs for pip ranges and GitHub
+Actions.
 
 - `tests/test_policy_service.py` — unit tests for the local pre-check,
   covering the same scenarios expected of the contract's own test suite
