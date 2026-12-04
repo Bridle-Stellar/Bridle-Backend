@@ -93,13 +93,10 @@ Agent's client (via bridle_sdk)                    Bridle Backend
         │                                                  │  every attempt logged either way
 ```
 
-This is deliberately **not** the literal x402 "402 challenge, resend with
-an X-PAYMENT header" handshake — Stellar's Soroban authorization framework
-already provides the primitive x402 emulates for other chains (a
-recipient-agnostic, argument-bound signed credential), so this backend
-uses that directly instead of layering x402's header conventions on top
-of it. The two-call shape (declare → get back something to sign → sign →
-resubmit) is the same idea in spirit.
+This flow is not x402: the agent pays a destination address, and the
+relay submits both calls. To pay an API that speaks x402 (HTTP 402 with a
+`PAYMENT-REQUIRED` header), use `BridleClient.fetch()` instead; see
+"Paying x402 APIs" below.
 
 ## Architecture
 
@@ -334,6 +331,16 @@ Rejected (403) — `rejection.reason` is one of `destination_not_allowlisted`,
 {"detail": {"status": "rejected", "transaction_id": "...", "rejection": {"reason": "daily_cap_exceeded", "message": "..."}}}
 ```
 
+### `POST /relay/x402/prepare` + `POST /relay/x402/authorize` — x402 payments
+
+Used by `BridleClient.fetch()`; see [docs/X402_DESIGN.md](docs/X402_DESIGN.md).
+`prepare` runs the local pre-check and returns the unsigned
+`check_and_record_spend` entry plus the unsigned x402 payment transaction.
+`authorize` submits the signed `check_and_record_spend` and answers like
+`/relay/submit` (approved, or 403 with a `rejection`), except that
+`payment_tx_hash` is null: the relay never submits the x402 transfer. The
+paid API's facilitator settles it.
+
 ### Transaction log (read-only, for the dashboard)
 
 ```bash
@@ -448,6 +455,37 @@ also pin which contract runs the policy check and which network it's on.
 registered with Bridle Contract — see "Auth model" above for why the SDK
 needs it and what it does with it (signs locally, never transmits it).
 See `sdk/README.md` for the async variant and install instructions.
+
+### Paying x402 APIs
+
+```python
+result = client.fetch("https://api.example.com/data", max_amount=100000)
+print(result.response.json())
+if result.payment:
+    print(result.payment.contract_tx_hash, result.payment.settlement)
+```
+
+`fetch()` makes the request. If the API answers 402 with x402 v2 payment
+requirements for Stellar, Bridle's contract checks and records the spend
+first. Only if the contract approves does the SDK sign the x402 payment and
+retry the request, once. A rejection raises `BridleRejected` and nothing is
+paid. `fetch_async()` is the async variant.
+
+Know the limits before relying on it:
+
+- **A gate and a record, not atomic enforcement.** The x402 transfer is
+  settled by the API's facilitator, not by the Bridle contract. An honest
+  SDK never signs a payment the contract rejected, but code holding the
+  agent's key can still pay an x402 API directly. With `pay()`, the
+  relay submits the payment itself.
+- **Not atomic.** If settlement fails after approval, the spend stays
+  recorded: the daily cap is consumed early, never exceeded.
+- Only x402 v2, the `exact` scheme, and sponsored fees (what the Stellar
+  scheme currently defines).
+
+[docs/X402_DESIGN.md](docs/X402_DESIGN.md) has the protocol sources, the
+full flow and the trust model, and
+[examples/x402_demo](examples/x402_demo) is a testnet demo.
 
 ## Testing
 

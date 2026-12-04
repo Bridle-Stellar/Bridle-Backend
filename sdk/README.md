@@ -61,6 +61,30 @@ authorization entries locally with this key before sending anything to
 the relay; the key itself is never transmitted. See the backend README's
 "Auth model" section if you want the full why.
 
-That's the whole surface for v1: point your existing payment call at
-`BridleClient.pay()` instead of calling the destination directly, and
-handle `BridleRejected` the way you'd handle any other payment decline.
+Point your existing payment call at `BridleClient.pay()` instead of
+calling the destination directly, and handle `BridleRejected` the way
+you'd handle any other payment decline.
+
+## Paying x402 APIs
+
+`client.fetch(url)` (or `await client.fetch_async(url)`) calls an API. If
+the API answers HTTP 402 with x402 v2 payment requirements for Stellar,
+the payment goes through Bridle's on-chain check first and is signed only
+if the contract approves it:
+
+```python
+from bridle_sdk import BridleRejected, X402PaymentFailed
+
+try:
+    result = client.fetch("https://api.example.com/data", max_amount=100000)
+except BridleRejected as e:  # the policy said no; nothing was signed
+    print(e.reason)
+except X402PaymentFailed as e:  # paid, but the API refused; the spend stays recorded
+    print(e.settlement)
+print(result.response.status_code, result.payment)
+```
+
+The API key goes only to the relay, never to the paid API. Bridle gates
+and records x402 payments but does not settle them, so it cannot stop
+other code holding the agent's key from paying directly. The backend's
+`docs/X402_DESIGN.md` covers the protocol sources and trust model.

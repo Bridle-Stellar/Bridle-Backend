@@ -127,9 +127,10 @@ through the Bridle contract**. So in this version:
 Stellar smart account whose policy calls Bridle's check inside
 `__check_auth`. Then every `transfer` the agent authorizes, through x402 or
 anything else, is checked atomically by the chain, and the SDK gate becomes
-a convenience. That needs a policy module in Bridle-Contract (no design doc
-exists there yet; tracked as an issue) and agent accounts that are contracts
-rather than plain keypairs.
+a convenience. Bridle-Contract has a design for this,
+[docs/OZ_POLICY_DESIGN.md](https://github.com/Bridle-Stellar/Bridle-Contract/blob/main/docs/OZ_POLICY_DESIGN.md),
+marked "design only, not implemented": it found real gaps in the mapping,
+and it needs agent accounts that are contracts rather than plain keypairs.
 
 ## Not covered yet
 
