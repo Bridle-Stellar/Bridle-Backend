@@ -3,6 +3,8 @@
 [run]
 source = app, sdk/bridle_sdk
 branch = false
+# Needs LangChain and CrewAI installed; covered by CI's integrations job.
+omit = sdk/bridle_sdk/integrations/*
 
 [report]
 fail_under = 82

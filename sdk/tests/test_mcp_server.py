@@ -8,19 +8,22 @@ BridleClient itself is tested in the other files.
 """
 
 import json
+from importlib import metadata
 
 import httpx
 import pytest
 
 pytest.importorskip("mcp")
+if int(metadata.version("mcp").split(".")[0]) < 2:
+    pytest.skip("bridle-mcp needs mcp 2.x; this environment has 1.x (crewai pins it)", allow_module_level=True)
 
 from mcp import Client  # noqa: E402
+from tool_fakes import RELAY, FakeBridle, Relay  # noqa: E402
 
 from bridle_sdk import BridleRejected, BridleVerificationError, PaymentResult, X402PaymentFailed  # noqa: E402
 from bridle_sdk.mcp_server import ConfigError, MCPSettings, build_server  # noqa: E402
 from bridle_sdk.x402 import FetchResult, X402Payment  # noqa: E402
 
-RELAY = "http://relay.test"
 READ_TOOLS = {"get_policy", "get_spend_summary", "list_transactions"}
 PAY_TOOLS = {"pay", "fetch_paid_url"}
 PAYING = MCPSettings(
@@ -31,37 +34,6 @@ PAYING = MCPSettings(
     contract_id="C-pinned",
     network_passphrase="Test SDF Network ; September 2015",
 )
-
-
-class Relay:
-    def __init__(self, status=200, body=None):
-        self.requests: list[httpx.Request] = []
-        self.status, self.body = status, body if body is not None else {"ok": True}
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        return httpx.Response(self.status, json=self.body)
-
-    def factory(self):
-        return lambda: httpx.AsyncClient(base_url=RELAY, headers={"X-API-Key": "brdl_test"}, transport=httpx.MockTransport(self.handle))
-
-
-class FakeBridle:
-    def __init__(self, pay_result=None, fetch_result=None, error=None):
-        self.calls: list[tuple] = []
-        self.pay_result, self.fetch_result, self.error = pay_result, fetch_result, error
-
-    async def pay_async(self, **kwargs):
-        self.calls.append(("pay", kwargs))
-        if self.error:
-            raise self.error
-        return self.pay_result
-
-    async def fetch_async(self, url, **kwargs):
-        self.calls.append(("fetch", url, kwargs))
-        if self.error:
-            raise self.error
-        return self.fetch_result
 
 
 def _text(result) -> str:

@@ -77,6 +77,33 @@ jobs:
           pip install ".[mcp]"
           python -m pytest -p no:cacheprovider tests/test_mcp_server.py
 
+  integrations:
+    # The LangChain and CrewAI adapters, with the frameworks installed.
+    name: integrations (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install the SDK with the framework extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[test,langchain,crewai]" mypy
+      - name: Type-check the adapters
+        run: mypy --ignore-missing-imports bridle_sdk/integrations bridle_sdk/tools.py
+      - name: Test
+        run: >-
+          python -m pytest -p no:cacheprovider
+          tests/test_agent_tools.py tests/test_integration_langchain.py tests/test_integration_crewai.py
+
   audit:
     name: dependency audit
     runs-on: ubuntu-latest

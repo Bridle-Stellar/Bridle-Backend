@@ -89,6 +89,22 @@ and records x402 payments but does not settle them, so it cannot stop
 other code holding the agent's key from paying directly. The backend's
 `docs/X402_DESIGN.md` covers the protocol sources and trust model.
 
+## LangChain and CrewAI
+
+```python
+from bridle_sdk.integrations.langchain import bridle_tools  # pip install "bridle-sdk[langchain]"
+from bridle_sdk.integrations.crewai import bridle_tools  # pip install "bridle-sdk[crewai]"
+
+tools = bridle_tools(client)  # policy tools + pay + fetch_paid_url
+tools = bridle_tools(client, payments=False)  # read-only
+```
+
+The same tools as the MCP server below, as LangChain `StructuredTool`s or
+CrewAI `BaseTool`s. A Bridle rejection reaches the model as the tool's
+output. The CrewAI tools never raise, because CrewAI calls a tool again
+when it raises, and a retried payment could pay twice. The backend repo's
+`examples/agent_frameworks` has a runnable agent for each.
+
 ## MCP server
 
 `bridle-sdk[mcp]` adds `bridle-mcp`, a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -106,6 +122,11 @@ agent these tools:
 ```bash
 pip install "bridle-sdk[mcp]"
 ```
+
+`bridle-mcp` runs as its own process, so give it its own environment if your
+agent uses CrewAI: crewai 1.15 requires `mcp<2`, and `bridle-mcp` is built
+on `mcp` 2.x, so `bridle-sdk[mcp]` and `bridle-sdk[crewai]` cannot be
+installed together.
 
 Configuration is read from the environment only, so the agent's secret key
 and the API key never pass through the model or appear as tool arguments:

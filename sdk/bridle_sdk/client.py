@@ -97,6 +97,15 @@ class BridleClient:
         self._contract_id = contract_id
         self._network_passphrase = network_passphrase
         self._headers = {API_KEY_HEADER: api_key} if api_key else {}
+        self._api_key = api_key
+
+    @property
+    def relay_url(self) -> str:
+        return self._base_url
+
+    @property
+    def api_key(self) -> str | None:
+        return self._api_key
 
     def pay(self, destination: str, amount: str | int, token: str = "native", resource: str | None = None) -> PaymentResult:
         """Synchronous payment attempt. Raises BridleRejected on policy denial."""

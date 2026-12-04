@@ -487,7 +487,11 @@ Know the limits before relying on it:
 full flow and the trust model, and
 [examples/x402_demo](examples/x402_demo) is a testnet demo.
 
-### MCP server
+### LangChain, CrewAI and MCP
+
+`bridle-sdk[langchain]` and `bridle-sdk[crewai]` give an agent Bridle's
+policy and payment tools in those frameworks; see
+[examples/agent_frameworks](examples/agent_frameworks).
 
 `pip install "bridle-sdk[mcp]"` adds `bridle-mcp`, an MCP server that gives
 an AI agent read-only policy tools and, if you opt in, `pay` and

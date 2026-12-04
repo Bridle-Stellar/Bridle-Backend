@@ -25,7 +25,7 @@ security boundary.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
@@ -35,11 +35,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from bridle_sdk.client import API_KEY_HEADER, BridleClient
-from bridle_sdk.exceptions import BridleRejected, BridleUpstreamError, BridleVerificationError
-from bridle_sdk.x402 import X402Error, X402PaymentFailed
+from bridle_sdk.client import BridleClient
+from bridle_sdk.tools import DESCRIPTIONS, MAX_PAGE, BridleToolError, BridleTools
 
-MAX_BODY_CHARS = 20_000
 _TRUE = {"1", "true", "yes", "on"}
 
 INSTRUCTIONS = """\
@@ -105,53 +103,7 @@ def build_server(
 ) -> MCPServer:
     """The MCP server. `client` and `http_factory` are injectable for tests."""
     settings.validate()
-    headers = {API_KEY_HEADER: settings.api_key} if settings.api_key else {}
-
-    def relay_http() -> httpx.AsyncClient:
-        if http_factory is not None:
-            return http_factory()
-        return httpx.AsyncClient(base_url=settings.relay_url.rstrip("/"), headers=headers, timeout=15)
-
-    async def relay_get(path: str, params: dict[str, Any] | None = None) -> dict:
-        try:
-            async with relay_http() as http:
-                response = await http.get(path, params=params)
-        except httpx.HTTPError as exc:
-            raise ToolError(f"Could not reach the Bridle relay: {type(exc).__name__}.") from exc
-        if response.status_code != 200:
-            raise ToolError(f"Bridle relay answered {response.status_code} for {path}: {response.text[:300]}")
-        return response.json()
-
-    server = MCPServer("bridle", instructions=INSTRUCTIONS)
-
-    @server.tool(title="Read the spending policy", annotations=READ_ONLY)
-    async def get_policy(fresh: bool = False) -> dict:
-        """The agent's on-chain Bridle policy: allowlisted destinations, daily
-        cap, per-call maximum, kill switch, and today's spend and remaining
-        budget. Set fresh=true to bypass the relay's short cache."""
-        return await relay_get("/policy", {"fresh": str(fresh).lower()})
-
-    @server.tool(title="Today's spend", annotations=READ_ONLY)
-    async def get_spend_summary() -> dict:
-        """Total spent, the cap and the remaining budget for the current daily period."""
-        return await relay_get("/transactions/summary")
-
-    @server.tool(title="Recent payment attempts", annotations=READ_ONLY)
-    async def list_transactions(
-        status: Literal["approved", "rejected"] | None = None,
-        limit: Annotated[int, Field(ge=1, le=200)] = 20,
-    ) -> dict:
-        """Recent payment attempts logged by the relay, newest first, with the
-        rejection reason for each rejected one."""
-        params: dict[str, Any] = {"limit": limit}
-        if status:
-            params["status"] = status
-        return await relay_get("/transactions", params)
-
-    if not settings.enable_payments:
-        return server
-
-    if client is None:
+    if settings.enable_payments and client is None:
         assert settings.agent_secret_key is not None  # checked by validate()
         client = BridleClient(
             relay_url=settings.relay_url,
@@ -161,91 +113,56 @@ def build_server(
             network_passphrase=settings.network_passphrase,
             timeout=60,
         )
-    bridle = client
+    tools = BridleTools(
+        settings.relay_url,
+        api_key=settings.api_key,
+        client=client if settings.enable_payments else None,
+        http_factory=http_factory,
+    )
+    server = MCPServer("bridle", instructions=INSTRUCTIONS)
 
-    @server.tool(title="Pay a Stellar address", annotations=SPENDS_MONEY)
+    @server.tool(title="Read the spending policy", description=DESCRIPTIONS["get_policy"], annotations=READ_ONLY)
+    async def get_policy(fresh: bool = False) -> dict:
+        return await _call(tools.get_policy(fresh))
+
+    @server.tool(title="Today's spend", description=DESCRIPTIONS["get_spend_summary"], annotations=READ_ONLY)
+    async def get_spend_summary() -> dict:
+        return await _call(tools.get_spend_summary())
+
+    @server.tool(title="Recent payment attempts", description=DESCRIPTIONS["list_transactions"], annotations=READ_ONLY)
+    async def list_transactions(
+        status: Literal["approved", "rejected"] | None = None,
+        limit: Annotated[int, Field(ge=1, le=MAX_PAGE)] = 20,
+    ) -> dict:
+        return await _call(tools.list_transactions(status, limit))
+
+    if not tools.payments_enabled:
+        return server
+
+    @server.tool(title="Pay a Stellar address", description=DESCRIPTIONS["pay"], annotations=SPENDS_MONEY)
     async def pay(
         destination: str,
         amount: Annotated[int, Field(gt=0, description="Smallest units of the token.")],
         token: str = "native",
-        resource: str | None = None,
+        resource: Annotated[str | None, Field(description="Optional note recorded with the payment.")] = None,
     ) -> dict:
-        """Pay `amount` of `token` to `destination` through Bridle. The
-        on-chain policy decides; a rejection means nothing was paid.
-        `resource` is an optional note recorded with the payment."""
-        try:
-            result = await bridle.pay_async(destination=destination, amount=amount, token=token, resource=resource)
-        except Exception as exc:
-            raise _tool_error(exc) from exc
-        return {
-            "status": result.status,
-            "transaction_id": result.transaction_id,
-            "payment_tx_hash": result.payment_tx_hash,
-            "contract_tx_hash": result.contract_tx_hash,
-            "spent_today": result.spent_today,
-            "remaining_today": result.remaining_today,
-        }
+        return await _call(tools.pay(destination, amount, token, resource))
 
-    @server.tool(title="GET a URL, paying x402 if asked", annotations=SPENDS_MONEY)
+    @server.tool(title="GET a URL, paying x402 if asked", description=DESCRIPTIONS["fetch_paid_url"], annotations=SPENDS_MONEY)
     async def fetch_paid_url(
         url: str,
         max_amount: Annotated[int, Field(gt=0, description="Most you will pay for this request, in the token's smallest units.")],
     ) -> dict:
-        """GET `url`. If it answers HTTP 402 with x402 payment requirements,
-        pay through Bridle (never more than max_amount, and only if the
-        on-chain policy approves), then return the response."""
-        if not url.startswith(("https://", "http://")):
-            raise ToolError("url must be an http(s) URL.")
-        try:
-            result = await bridle.fetch_async(url, max_amount=max_amount)
-        except Exception as exc:
-            raise _tool_error(exc) from exc
-        response = result.response
-        out: dict[str, Any] = {"status_code": response.status_code, "content_type": response.headers.get("content-type")}
-        if _is_text(out["content_type"]):
-            text = response.text
-            out["body"] = text[:MAX_BODY_CHARS]
-            out["truncated"] = len(text) > MAX_BODY_CHARS
-        else:
-            out["body_bytes"] = len(response.content)
-        if result.payment is not None:
-            p = result.payment
-            out["payment"] = {
-                "amount": p.requirement["amount"],
-                "asset": p.requirement["asset"],
-                "pay_to": p.requirement["payTo"],
-                "transaction_id": p.transaction_id,
-                "contract_tx_hash": p.contract_tx_hash,
-                "settlement": p.settlement,
-                "remaining_today": p.remaining_today,
-            }
-        return out
+        return await _call(tools.fetch_paid_url(url, max_amount))
 
     return server
 
 
-def _is_text(content_type: str | None) -> bool:
-    ct = (content_type or "").lower()
-    return ct.startswith("text/") or "json" in ct or "xml" in ct
-
-
-def _tool_error(exc: Exception) -> Exception:
-    """A message the model can act on. Unexpected exceptions pass through
-    (the MCP SDK reports them without details and logs the traceback)."""
-    if isinstance(exc, BridleRejected):
-        return ToolError(f"Bridle rejected the payment ({exc.reason}): {exc.message}. Nothing was paid.")
-    if isinstance(exc, X402PaymentFailed):
-        return ToolError(
-            f"The API did not accept the payment ({exc}). Bridle already recorded the spend "
-            f"(transaction {exc.transaction_id}); do not retry automatically."
-        )
-    if isinstance(exc, X402Error):
-        return ToolError(f"Cannot pay this URL: {exc}. Nothing was paid.")
-    if isinstance(exc, BridleVerificationError):
-        return ToolError(f"Refused to sign what the relay returned: {exc}. Nothing was paid.")
-    if isinstance(exc, BridleUpstreamError):
-        return ToolError(f"Bridle relay error: {exc}")
-    return exc
+async def _call(coro: Coroutine[Any, Any, dict]) -> dict:
+    try:
+        return await coro
+    except BridleToolError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 def main() -> None:
