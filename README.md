@@ -9,8 +9,8 @@ repo sits between an AI agent's payment client and the destination
 service, checks every payment attempt against on-chain policy (allowlist,
 caps, kill switch) held by a separate Soroban contract ("Bridle
 Contract"), and only forwards approved payments. It also ships a minimal
-client SDK (`sdk/`) so wrapping an agent's existing payment calls is close
-to a one-line change.
+client SDK (`sdk/`): an agent calls `BridleClient.pay()` (or `fetch()`
+for x402 APIs) instead of paying directly.
 
 **This backend contains no policy logic of its own.** The Soroban
 contract is the sole source of truth; its `check_and_record_spend` call is
@@ -101,8 +101,10 @@ relay submits both calls. To pay an API that speaks x402 (HTTP 402 with a
 ## Architecture
 
 ```
-Agent's client (bridle_sdk)
+Agent's client (bridle_sdk; also as MCP, LangChain and CrewAI tools)
         │  /relay/prepare, /relay/submit
+        │  (x402 APIs: /relay/x402/prepare, /relay/x402/authorize; steps 1-2
+        │   only, the API's facilitator settles the transfer, see docs/X402_DESIGN.md)
         ▼
 ┌─────────────────────────── Bridle Backend ────────────────────────────┐
 │  1. Local pre-check (app/services/policy_service.py)                  │
@@ -128,8 +130,9 @@ Bridle Frontend (dashboard) ── reads only ──▶ /transactions/*, GET /po
 
 - Python 3.11+, FastAPI, fully async (this sits in a payment hot path)
 - `stellar-sdk` for all Soroban RPC / transaction / authorization-entry work
-- SQLite by default via SQLAlchemy's async engine (`aiosqlite`) — swapping
-  to Postgres is a `DATABASE_URL` change, nothing else (see `app/database.py`)
+- SQLite via SQLAlchemy's async engine (`aiosqlite`), schema managed by
+  Alembic. Postgres is untested: its driver is not a dependency and the
+  migrations only run against SQLite in CI (see docs/DEPLOYMENT.md)
 
 ## Setup
 
@@ -517,6 +520,9 @@ request:
 - **sdk** (Python 3.10, 3.11, 3.12, 3.13): installs *only* `sdk/` and its
   `test` extra, checks that no server dependency is present, and runs
   `sdk/tests/`. This is what backs the SDK's `requires-python = ">=3.10"`.
+  It then installs the `mcp` extra and runs the MCP server tests.
+- **integrations** (Python 3.12, 3.13): installs the SDK with LangChain and
+  CrewAI, type-checks the adapters and runs their tests.
 - **dependency audit**: `pip-audit` against both lock files.
 
 ### Dependencies
@@ -532,8 +538,10 @@ uv pip compile requirements-dev.txt --universal --python-version 3.11 --generate
 ```
 
 (The two-line comment at the top of each lock says the same; keep it when
-regenerating.) Dependabot opens weekly PRs for pip ranges and GitHub
-Actions.
+regenerating.) Dependabot opens weekly PRs for pip ranges, GitHub Actions
+and the Docker base image.
+
+### What the tests cover
 
 - `tests/test_policy_service.py` — unit tests for the local pre-check,
   covering the same scenarios expected of the contract's own test suite
@@ -555,9 +563,21 @@ Actions.
 - `tests/test_sync_worker.py` — sync worker ingestion of real
   `spend_approved` / `spend_rejected` / policy events, including the
   contract `RejectReason` → API `rejection_reason` mapping and dedupe.
-- `tests/test_sdk_client.py` — the SDK's signing step, including refusing
-  tampered `/relay/prepare` entries (other destination, amount, token,
-  function, signer, contract, network, or nested authorizations).
+- `sdk/tests/test_verify_before_signing.py` — the SDK's signing step,
+  including refusing tampered `/relay/prepare` entries (other destination,
+  amount, token, function, signer, contract, network, or nested
+  authorizations). `tests/test_sdk_client.py` runs the SDK against the real
+  app in-process.
+- `tests/test_x402_api.py`, `sdk/tests/test_x402_fetch.py` — the x402 routes
+  and `fetch()`: a rejection means the x402 payment is never signed, an
+  approval signs it exactly once, tampered payment transactions are refused,
+  and the API key never reaches the paid API.
+- `tests/test_security.py`, `tests/test_ready.py`, `tests/test_metrics.py`,
+  `tests/test_migrations.py` — API keys and rate limits, readiness, metrics
+  labels, and migrations (including upgrading a v0.1 database).
+- `sdk/tests/test_mcp_server.py`, `test_agent_tools.py`,
+  `test_integration_langchain.py`, `test_integration_crewai.py` — the agent
+  tools through each framework's own interface.
 - `tests/test_transactions_api.py` — filtering, pagination, and the
   summary/stats aggregate calculations against a seeded in-memory SQLite DB.
 
@@ -576,19 +596,24 @@ See [docs/INTEGRATION_TESTING.md](docs/INTEGRATION_TESTING.md) for
 building the wasm, the manual path against your own deployment, and the
 recorded passing run.
 
-**Latency note:** this sits in a payment hot path, and it now makes more
-RPC round trips than a single-call design would: `/relay/prepare` does a
+**Latency note:** this sits in a payment hot path. `/relay/prepare` does a
 policy read (usually cache-served) plus two simulate calls; `/relay/submit`
 does another policy read plus two submit-and-poll cycles (one for
-check_and_record_spend, one for the transfer). On testnet, a single RPC
-round trip typically runs 200–800ms and a submit-and-poll cycle (submit +
-wait for the ledger to close) is closer to 1–6s, so a full `pay()` call —
-both HTTP round trips combined — should typically land in the
-low-to-mid single-digit seconds. This is a direct consequence of the
-confirmed auth model (two agent-signed, sequentially-submitted on-chain
-calls) rather than something this backend can optimize away; treat calls
-well past `REQUEST_TIMEOUT_SECONDS` (default 8s, per HTTP call) as an RPC
-latency signal to investigate, not a reason to raise it.
+check_and_record_spend, one for the transfer), each of which waits for a
+ledger to close. That is a consequence of the auth model (two
+agent-signed, sequentially submitted on-chain calls), not something this
+backend can optimize away.
+
+Measured on 2026-12-04 from one machine against
+`soroban-testnet.stellar.org` (15 calls each): an RPC round trip
+(`getLatestLedger`) had a median of 331 ms (325–933 ms); `GET
+/policy?fresh=true`, which reads the contract through the relay, 379 ms
+(366–888 ms); a cache-served `GET /policy`, 8 ms. A full `pay()` has not
+been timed separately; the six testnet integration tests, which include
+contract deployment and several payments, took 59.5 s in total
+(docs/INTEGRATION_TESTING.md). Treat calls well past
+`REQUEST_TIMEOUT_SECONDS` (default 8 s, per HTTP call) as an RPC latency
+signal to investigate.
 
 ## Project layout
 
@@ -604,11 +629,11 @@ app/
   logging_config.py  JSON logs, request IDs, log redaction
   migrations.py      Runs Alembic at startup; adopts v0.1 databases
   metrics.py         Prometheus counters and histograms (no secrets in labels)
-migrations/          Alembic environment and revisions (alembic.ini at the root)
   routers/
     health.py        GET /health (liveness), GET /ready (readiness)
     metrics.py       GET /metrics (Prometheus; API key required)
     relay.py         POST /relay/prepare, POST /relay/submit
+    x402.py          POST /relay/x402/prepare, POST /relay/x402/authorize
     transactions.py  GET /transactions, /transactions/summary, /transactions/stats
     policy.py        GET /policy, POST /policy/* (owner-only contract calls, see above)
   services/
@@ -616,9 +641,18 @@ migrations/          Alembic environment and revisions (alembic.ini at the root)
     policy_service.py   Pure, testable local pre-check logic
     policy_cache.py     Short-TTL cache in front of policy reads (pre-check and GET /policy)
     sync_worker.py      Background polling loop
+migrations/          Alembic environment and revisions (alembic.ini at the root)
 sdk/
-  bridle_sdk/        Minimal client SDK package
-tests/
+  bridle_sdk/
+    client.py        BridleClient: pay(), fetch() and verify-before-signing
+    x402.py          x402 v2 parsing and payment signing for fetch()
+    tools.py         Agent tools shared by the adapters below
+    mcp_server.py    bridle-mcp (extra: mcp)
+    integrations/    LangChain and CrewAI tools (extras: langchain, crewai)
+  tests/             SDK tests; run with only the SDK installed
+tests/               Backend tests; tests/integration/ runs against testnet
+examples/            x402_demo/, agent_frameworks/ (testnet only)
+docs/                X402_DESIGN.md, DEPLOYMENT.md, INTEGRATION_TESTING.md
 ```
 
 ## Non-goals (v1)
