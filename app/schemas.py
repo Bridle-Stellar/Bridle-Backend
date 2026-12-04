@@ -321,7 +321,3 @@ class ReadinessCheck(BaseModel):
 class ReadinessResponse(BaseModel):
     status: Literal["ready", "not_ready"]
     checks: dict[str, ReadinessCheck] = Field(description="One entry per dependency: database, rpc, contract.")
-
-
-class ErrorResponse(BaseModel):
-    detail: str

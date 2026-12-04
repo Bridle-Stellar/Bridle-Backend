@@ -17,7 +17,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from stellar_sdk import Address, Keypair, scval
@@ -71,7 +71,6 @@ class X402Payment:
 class FetchResult:
     response: Any  # httpx.Response of the final request
     payment: X402Payment | None = None  # None when no payment was needed
-    extra: dict = field(default_factory=dict)
 
 
 def network_for(passphrase: str) -> str:

@@ -60,10 +60,6 @@ def bind_log_context(**fields: Any) -> None:
         current.update(fields)
 
 
-def current_request_id() -> str | None:
-    return (_log_context.get() or {}).get("request_id")
-
-
 def redact(text: str) -> str:
     text = _SECRET_SEED.sub("[redacted secret seed]", text)
     return _LONG_BASE64.sub(lambda m: f"[redacted {len(m.group())} chars]", text)
