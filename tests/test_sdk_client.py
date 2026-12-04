@@ -11,7 +11,7 @@ from app.main import app
 from app.services.soroban_client import PreparedAuthorization
 from bridle_sdk import BridleVerificationError
 from bridle_sdk.client import BridleClient
-from tests.conftest import ALLOWLISTED_DESTINATION
+from tests.conftest import ALLOWLISTED_DESTINATION, TEST_API_KEY
 
 AGENT = Keypair.random()
 ATTACKER = Keypair.random().public_key
@@ -33,7 +33,7 @@ async def test_tampered_prepare_response_never_reaches_submit(client, fake_clien
         lambda **kw: real_async_client(transport=httpx.ASGITransport(app=app), base_url="http://test", **kw),
     )
 
-    sdk = BridleClient(relay_url="http://test", agent_secret_key=AGENT.secret)
+    sdk = BridleClient(relay_url="http://test", agent_secret_key=AGENT.secret, api_key=TEST_API_KEY)
     with pytest.raises(BridleVerificationError):
         await sdk.pay_async(destination=ALLOWLISTED_DESTINATION, amount="1000000", token="native")
 
@@ -47,7 +47,7 @@ async def test_honest_relay_payment_succeeds_end_to_end(client, fake_client, mon
         "bridle_sdk.client.httpx.AsyncClient",
         lambda **kw: real_async_client(transport=httpx.ASGITransport(app=app), base_url="http://test", **kw),
     )
-    sdk = BridleClient(relay_url="http://test", agent_secret_key=AGENT.secret)
+    sdk = BridleClient(relay_url="http://test", agent_secret_key=AGENT.secret, api_key=TEST_API_KEY)
     result = await sdk.pay_async(destination=ALLOWLISTED_DESTINATION, amount="1000000", token="native")
     assert result.status == "approved"
     assert len(fake_client.spend_calls) == 1

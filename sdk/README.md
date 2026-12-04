@@ -21,7 +21,7 @@ Python 3.10 through 3.13. Not yet published to PyPI.
 ```python
 from bridle_sdk import BridleClient, BridleRejected
 
-client = BridleClient(relay_url="https://your-bridle-instance", agent_secret_key="S...")
+client = BridleClient(relay_url="https://your-bridle-instance", agent_secret_key="S...", api_key="brdl_...")
 
 try:
     result = client.pay(destination="GDESTINATION...", amount="1000000", token="native")

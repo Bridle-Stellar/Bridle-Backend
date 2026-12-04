@@ -38,7 +38,7 @@ from stellar_sdk import Address, Asset, Keypair, scval
 from stellar_sdk import xdr as stellar_xdr
 from stellar_sdk.auth import authorize_entry
 
-from bridle_sdk.exceptions import BridleRejected, BridleUpstreamError, BridleVerificationError
+from bridle_sdk.exceptions import BridleAuthError, BridleRateLimited, BridleRejected, BridleUpstreamError, BridleVerificationError
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
 
@@ -65,6 +65,7 @@ class BridleClient:
         *,
         contract_id: str | None = None,
         network_passphrase: str | None = None,
+        api_key: str | None = None,
     ):
         """
         Args:
@@ -84,16 +85,20 @@ class BridleClient:
                 verified either way).
             network_passphrase: If set, a /relay/prepare response for any
                 other network is refused before signing.
+            api_key: The key the relay's operator issued for this client,
+                sent as the X-API-Key header. Required unless the relay
+                runs with authentication disabled (development only).
         """
         self._base_url = relay_url.rstrip("/")
         self._agent = Keypair.from_secret(agent_secret_key)
         self._timeout = timeout
         self._contract_id = contract_id
         self._network_passphrase = network_passphrase
+        self._headers = {API_KEY_HEADER: api_key} if api_key else {}
 
     def pay(self, destination: str, amount: str | int, token: str = "native", resource: str | None = None) -> PaymentResult:
         """Synchronous payment attempt. Raises BridleRejected on policy denial."""
-        with httpx.Client(timeout=self._timeout) as http:
+        with httpx.Client(timeout=self._timeout, headers=self._headers) as http:
             prepared = self._handle_prepare(
                 http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource))
             )
@@ -102,7 +107,7 @@ class BridleClient:
 
     async def pay_async(self, destination: str, amount: str | int, token: str = "native", resource: str | None = None) -> PaymentResult:
         """Async payment attempt, for agent frameworks already running an event loop."""
-        async with httpx.AsyncClient(timeout=self._timeout) as http:
+        async with httpx.AsyncClient(timeout=self._timeout, headers=self._headers) as http:
             prepared = self._handle_prepare(
                 await http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource))
             )
@@ -162,6 +167,7 @@ class BridleClient:
 
     @staticmethod
     def _handle_prepare(response: httpx.Response) -> dict:
+        _raise_for_access(response)
         if response.status_code == 403:
             BridleClient._raise_rejection(response)
         if response.status_code >= 400:
@@ -170,6 +176,7 @@ class BridleClient:
 
     @staticmethod
     def _handle_submit(response: httpx.Response) -> PaymentResult:
+        _raise_for_access(response)
         if response.status_code == 403:
             BridleClient._raise_rejection(response)
         if response.status_code >= 400:
@@ -199,6 +206,20 @@ class BridleClient:
         )
 
 
+def _raise_for_access(response: httpx.Response) -> None:
+    """Map the relay's 401 and 429 to specific exceptions. Neither means a
+    payment was attempted: nothing was signed or submitted."""
+    if response.status_code == 401:
+        raise BridleAuthError(f"Bridle relay refused the API key ({response.request.url.path}). Pass api_key= to BridleClient.")
+    if response.status_code == 429:
+        try:
+            retry_after: float | None = float(response.headers.get("Retry-After", ""))
+        except ValueError:
+            retry_after = None
+        raise BridleRateLimited(retry_after)
+
+
+API_KEY_HEADER = "X-API-Key"
 CHECK_AND_RECORD_SPEND = "check_and_record_spend"
 TRANSFER = "transfer"
 
