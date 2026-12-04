@@ -31,6 +31,8 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.metrics import observe_request
+
 REQUEST_ID_HEADER = "X-Request-ID"
 
 _log_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("bridle_log_context", default=None)
@@ -150,13 +152,17 @@ async def request_context_middleware(request: Request, call_next: Callable[[Requ
         response.headers[REQUEST_ID_HEADER] = request_id
         return response
     finally:
+        elapsed = time.perf_counter() - start
+        route = request.scope.get("route")
+        # The route *template* (e.g. /transactions/{transaction_id}) keeps label values bounded.
+        observe_request(request.method, getattr(route, "path", "unmatched"), status, elapsed)
         _request_logger.info(
             "request",
             extra={
                 "method": request.method,
                 "path": request.url.path,  # path only: query strings are not logged
                 "status": status,
-                "duration_ms": round((time.perf_counter() - start) * 1000, 1),
+                "duration_ms": round(elapsed * 1000, 1),
                 "client_ip": request.client.host if request.client else None,
             },
         )

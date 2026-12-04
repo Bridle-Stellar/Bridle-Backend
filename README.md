@@ -151,6 +151,10 @@ uvicorn app.main:app --reload
 
 Then open http://127.0.0.1:8000/docs for interactive OpenAPI docs.
 
+Or with Docker: `docker compose up --build` (local) or see
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production image, reverse
+proxy settings, Prometheus metrics at `GET /metrics`, and SQLite backups.
+
 The database schema is managed by Alembic migrations (`migrations/`),
 which the app applies at startup. See "Database migrations" below.
 
@@ -218,7 +222,8 @@ Notable ones:
 |---|---|---|
 | `/relay/*`, `/transactions/*` | required, `X-API-Key` header | per IP and per key |
 | `/policy`, `/policy/*` | not required | per IP |
-| `/health`, `/docs`, `/openapi.json` | not required | none |
+| `/metrics` | required (`X-API-Key` or `Authorization: Bearer`) | per IP and per key |
+| `/health`, `/ready`, `/docs`, `/openapi.json` | not required | none |
 
 `/policy` stays open because it serves the contract's own public state and
 its write routes only build *unsigned* transactions; it is still limited
@@ -549,9 +554,11 @@ app/
   security.py        API key check, rate limits, `python -m app.security new-key`
   logging_config.py  JSON logs, request IDs, log redaction
   migrations.py      Runs Alembic at startup; adopts v0.1 databases
+  metrics.py         Prometheus counters and histograms (no secrets in labels)
 migrations/          Alembic environment and revisions (alembic.ini at the root)
   routers/
     health.py        GET /health (liveness), GET /ready (readiness)
+    metrics.py       GET /metrics (Prometheus; API key required)
     relay.py         POST /relay/prepare, POST /relay/submit
     transactions.py  GET /transactions, /transactions/summary, /transactions/stats
     policy.py        GET /policy, POST /policy/* (owner-only contract calls, see above)

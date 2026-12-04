@@ -172,6 +172,8 @@ class Settings(BaseSettings):
         description="GET /ready reuses its last result for this long, so frequent probes don't each cost an RPC call.",
     )
 
+    metrics_enabled: bool = Field(default=True, description="Serve Prometheus metrics at GET /metrics (API key required).")
+
     # --- Logging -------------------------------------------------------------------------
     log_level: str = Field(default="INFO", description="Root log level (DEBUG, INFO, WARNING, ...).")
     log_format: Literal["json", "text"] = Field(

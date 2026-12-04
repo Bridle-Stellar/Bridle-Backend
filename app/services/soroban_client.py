@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import cast
 
 from stellar_sdk import Account, Address, Asset, Keypair, TransactionBuilder, scval
 from stellar_sdk import xdr as stellar_xdr
@@ -40,6 +41,7 @@ from stellar_sdk.soroban_rpc import EventFilter, EventFilterType
 from stellar_sdk.soroban_server_async import SorobanServerAsync
 
 from app.config import Settings
+from app.metrics import TimedRpc
 
 # --- Confirmed contract function names -------------------------------------------
 CONTRACT_FN_INITIALIZE = "initialize"
@@ -209,7 +211,8 @@ class SorobanContractClient:
 
     def __init__(self, settings: Settings):
         self._settings = settings
-        self._server = SorobanServerAsync(settings.soroban_rpc_url)
+        # TimedRpc records per-method latency for /metrics; cast keeps SorobanServerAsync's types.
+        self._server = cast(SorobanServerAsync, TimedRpc(SorobanServerAsync(settings.soroban_rpc_url)))
         self._contract_id = settings.bridle_contract_id
         self._relayer_keypair = Keypair.from_secret(settings.relayer_secret_key) if settings.relayer_secret_key else None
 

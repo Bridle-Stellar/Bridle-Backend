@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.database import get_db
 from app.deps import get_app_settings, get_policy_cache, get_soroban_client
+from app.metrics import record_spend_decision
 from app.models import PaymentStatus, RejectionReason, Transaction
 from app.schemas import (
     PreparedPayment,
@@ -306,6 +307,7 @@ async def _log(
     db.add(tx)
     await db.commit()
     await db.refresh(tx)
+    record_spend_decision(status.value, reason.value if reason else None)
     return tx
 
 

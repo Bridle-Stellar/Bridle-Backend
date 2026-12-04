@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.database import init_db
 from app.logging_config import REQUEST_ID_HEADER, configure_logging, request_context_middleware
-from app.routers import health, policy, relay, transactions
+from app.routers import health, metrics, policy, relay, transactions
 from app.security import RateLimiters, limit_by_ip, log_startup_security_warnings, require_api_key
 from app.services.policy_cache import PolicyStateCache
 from app.services.soroban_client import SorobanContractClient
@@ -84,3 +84,4 @@ app.include_router(relay.router, dependencies=_protected)
 app.include_router(transactions.router, dependencies=_protected)
 app.include_router(policy.router, dependencies=[Depends(limit_by_ip)])
 app.include_router(health.router)  # probes: no key, no rate limit
+app.include_router(metrics.router, dependencies=_protected)

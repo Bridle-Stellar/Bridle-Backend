@@ -152,9 +152,16 @@ async def require_api_key(
     presented: str | None = Depends(_api_key_header),
     settings: Settings = Depends(get_app_settings),
 ) -> str | None:
-    """Returns the caller's key id, or None when auth is disabled."""
+    """Returns the caller's key id, or None when auth is disabled.
+
+    The key may also arrive as `Authorization: Bearer <key>`, which is what
+    Prometheus' scrape `authorization` setting sends."""
     if settings.bridle_auth_disabled:
         return None
+    if not presented:
+        scheme, _, credentials = request.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() == "bearer" and credentials.strip():
+            presented = credentials.strip()
 
     digest = match_api_key(presented, settings.api_key_digests) if presented else None
     if digest is None:

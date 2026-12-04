@@ -1,0 +1,21 @@
+# Local use: docker compose up --build
+# Reads settings from .env (copy .env.example). The database lives in the
+# bridle-data volume. For production, see docs/DEPLOYMENT.md.
+services:
+  backend:
+    build: .
+    image: bridle-backend:local
+    env_file: .env
+    environment:
+      # Compose is for local use: keep the production refusals off, but do
+      # not disable auth here; set BRIDLE_AUTH_DISABLED in .env if you must.
+      BRIDLE_ENV: development
+      DATABASE_URL: sqlite+aiosqlite:////data/bridle.db
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - bridle-data:/data
+    restart: unless-stopped
+
+volumes:
+  bridle-data:
