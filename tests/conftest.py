@@ -222,6 +222,8 @@ def make_settings(**overrides) -> Settings:
 @pytest_asyncio.fixture
 async def db_engine():
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # create_all is ~6x faster than running Alembic for every test, and
+    # tests/test_migrations.py proves the migrated schema equals this metadata.
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield engine

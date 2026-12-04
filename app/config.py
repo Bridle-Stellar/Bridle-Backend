@@ -65,6 +65,14 @@ class Settings(BaseSettings):
         ),
     )
 
+    db_auto_migrate: bool = Field(
+        default=True,
+        description=(
+            "Run Alembic migrations to the latest revision at startup (and adopt a v0.1 database). "
+            "Set to false to run `alembic upgrade head` as a separate deploy step instead."
+        ),
+    )
+
     # --- Policy pre-check cache -------------------------------------------------
     policy_cache_ttl_seconds: float = Field(
         default=2.0,

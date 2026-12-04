@@ -151,10 +151,44 @@ uvicorn app.main:app --reload
 
 Then open http://127.0.0.1:8000/docs for interactive OpenAPI docs.
 
-The database schema is created automatically on startup
-(`app/database.py:init_db`) — fine for SQLite/dev. For Postgres in
-production, switch to Alembic migrations instead of relying on
-`create_all`.
+The database schema is managed by Alembic migrations (`migrations/`),
+which the app applies at startup. See "Database migrations" below.
+
+## Database migrations
+
+At startup the app runs every pending migration (`app/migrations.py`), so
+a fresh SQLite file or Postgres database needs no setup step. To run them
+yourself as part of a deploy instead, which is what you want once several
+app processes share one database, set `DB_AUTO_MIGRATE=false` and run:
+
+```bash
+alembic upgrade head      # uses DATABASE_URL
+alembic current           # shows the database's revision
+```
+
+**Upgrading a v0.1 database.** v0.1 created its tables with
+`create_all` and has no migration history. Revision `0001` is exactly that
+schema (`tests/test_migrations.py` checks it against a snapshot of a real
+v0.1 database in `tests/fixtures/v0_1_schema.sql`). On first start, the app
+sees v0.1's tables without an `alembic_version` table, stamps the database
+at `0001` without touching your rows, and then applies anything newer. To
+do the same by hand with `DB_AUTO_MIGRATE=false`:
+
+```bash
+cp bridle.db bridle.db.bak   # back up first
+alembic stamp 0001
+alembic upgrade head
+```
+
+**Changing a model.** Edit `app/models.py`, then generate and review a
+revision:
+
+```bash
+alembic revision --autogenerate -m "describe the change"
+```
+
+CI runs `alembic upgrade head && alembic check`, which fails if a model
+change has no matching revision.
 
 ## Configuration
 
@@ -168,6 +202,7 @@ Notable ones:
 | `RELAYER_SECRET_KEY` | This backend's fee-paying signing key — see "Auth model" |
 | `SOROBAN_RPC_URL` / `NETWORK_PASSPHRASE` | Must point at the same network |
 | `DATABASE_URL` | SQLite by default; any SQLAlchemy async URL works |
+| `DB_AUTO_MIGRATE` | Apply Alembic migrations at startup (default `true`) |
 | `AUTH_ENTRY_VALIDITY_LEDGERS` | How long a prepared authorization entry stays valid for the agent to sign and return (~5 min default) |
 | `SYNC_POLL_INTERVAL_SECONDS` | How often the sync worker polls for new chain events |
 | `POLICY_CACHE_TTL_SECONDS` | How long a policy snapshot is reused before re-reading the chain for the local pre-check |
@@ -487,6 +522,8 @@ app/
   deps.py            FastAPI dependency providers
   security.py        API key check, rate limits, `python -m app.security new-key`
   logging_config.py  JSON logs, request IDs, log redaction
+  migrations.py      Runs Alembic at startup; adopts v0.1 databases
+migrations/          Alembic environment and revisions (alembic.ini at the root)
   routers/
     relay.py         POST /relay/prepare, POST /relay/submit
     transactions.py  GET /transactions, /transactions/summary, /transactions/stats

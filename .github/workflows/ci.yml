@@ -34,6 +34,13 @@ jobs:
         run: ruff format --check .
       - name: Type check
         run: mypy
+      - name: Migrations match the models
+        # Fails if a model changed without a matching Alembic revision.
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./ci-migrations.db
+        run: |
+          alembic upgrade head
+          alembic check
       - name: Test with coverage
         # Sync worker off and no relayer key: tests never touch a real network.
         env:
