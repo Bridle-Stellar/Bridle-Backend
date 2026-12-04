@@ -85,6 +85,9 @@ class SyncWorker:
             for event in events:
                 await _ingest_event(db, event)
             cursor = await db.get(SyncCursor, "default")
+            if cursor is None:  # created above on first run; only missing if the row was deleted mid-poll
+                cursor = SyncCursor(id="default")
+                db.add(cursor)
             cursor.last_ledger = max(e.ledger for e in events) + 1
             await db.commit()
 

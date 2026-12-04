@@ -244,7 +244,7 @@ class SorobanContractClient:
     async def fetch_new_events(self, start_ledger: int, limit: int = 100) -> list[RawContractEvent]:
         response = await self._server.get_events(
             start_ledger=start_ledger,
-            filters=[EventFilter(event_type=EventFilterType.CONTRACT, contract_ids=[self._contract_id])],
+            filters=[EventFilter(type=EventFilterType.CONTRACT, contractIds=[self._contract_id])],
             limit=limit,
         )
         return [decode_raw_event(e.ledger, e.transaction_hash, e.topic, e.value) for e in response.events]
@@ -382,12 +382,15 @@ class SorobanContractClient:
         return PreparedAuthorization(entry_xdr=entry_xdr, valid_until_ledger=valid_until_ledger)
 
     async def _submit_signed_entry(self, signed_entry_xdr: str):
+        relayer = self._relayer_keypair
+        if relayer is None:  # submit_* check this first; repeated here so the type is narrowed
+            raise SorobanCallError("RELAYER_SECRET_KEY is not configured.")
         entry = stellar_xdr.SorobanAuthorizationEntry.from_xdr(signed_entry_xdr)
         invoked = entry.root_invocation.function.contract_fn
         contract_id = Address.from_xdr_sc_address(invoked.contract_address).address
         function_name = invoked.function_name.sc_symbol.decode()
 
-        source_account = await self._server.load_account(self._relayer_keypair.public_key)
+        source_account = await self._server.load_account(relayer.public_key)
         tx = (
             TransactionBuilder(source_account, self._settings.network_passphrase, base_fee=DEFAULT_BASE_FEE)
             .append_invoke_contract_function_op(
@@ -400,7 +403,7 @@ class SorobanContractClient:
             prepared = await self._server.prepare_transaction(tx)
         except PrepareTransactionException:
             return None
-        prepared.sign(self._relayer_keypair)
+        prepared.sign(relayer)
         send_result = await self._server.send_transaction(prepared)
         get_result = await self._server.poll_transaction(send_result.hash)
         return send_result.hash, get_result

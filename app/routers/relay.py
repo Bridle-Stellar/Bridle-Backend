@@ -79,8 +79,9 @@ async def prepare_payment(
     policy = await cache.get()
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
-        tx = await _log(db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, precheck.reason, precheck.message)
-        raise _rejection(tx.id, precheck.reason, precheck.message, payload.destination, payload.amount, payload.token)
+        reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
+        tx = await _log(db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message)
+        raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
 
     try:
         spend_auth = await client.prepare_check_and_record_spend(payload.agent_public_key, payload.destination, token_contract_id, amount)
@@ -130,8 +131,9 @@ async def submit_payment(
     policy = await cache.get()
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
-        tx = await _log(db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, precheck.reason, precheck.message)
-        raise _rejection(tx.id, precheck.reason, precheck.message, payload.destination, payload.amount, payload.token)
+        reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
+        tx = await _log(db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message)
+        raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
 
     try:
         authorization = await client.submit_check_and_record_spend(payload.spend_auth_entry_xdr)
@@ -258,7 +260,7 @@ async def _log(
     return tx
 
 
-def _rejection(transaction_id: str, reason: RejectionReason | None, message: str | None, destination: str, amount: str, token: str) -> HTTPException:
+def _rejection(transaction_id: str, reason: RejectionReason, message: str | None, destination: str, amount: str, token: str) -> HTTPException:
     return HTTPException(
         status_code=403,
         detail=RelayPaymentResponse(
