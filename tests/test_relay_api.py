@@ -6,6 +6,7 @@ correctly-shaped unsigned entries, so the actual decode/validate code in
 app/routers/relay.py is exercised end to end — only the network
 submission itself is faked.
 """
+
 import pytest
 from stellar_sdk import Asset, Keypair
 

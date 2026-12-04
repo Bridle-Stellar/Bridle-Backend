@@ -26,6 +26,7 @@ entries are obtained (a two-step prepare/submit exchange, not a single
 call) and this repo's README, "Auth model" section, for the full
 rationale carried over from the contract's README.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -90,7 +91,7 @@ class SorobanCallError(RuntimeError):
 
 
 def resolve_token_contract_id(token: str, network_passphrase: str) -> str:
-    """"native" means XLM via its well-known Stellar Asset Contract; anything
+    """ "native" means XLM via its well-known Stellar Asset Contract; anything
     else is already a SEP-41 token contract ID. Centralized here so every
     caller (relay flow, payment building, the SDK's own /relay/prepare
     request) treats "native" identically."""
@@ -210,9 +211,7 @@ class SorobanContractClient:
         self._settings = settings
         self._server = SorobanServerAsync(settings.soroban_rpc_url)
         self._contract_id = settings.bridle_contract_id
-        self._relayer_keypair = (
-            Keypair.from_secret(settings.relayer_secret_key) if settings.relayer_secret_key else None
-        )
+        self._relayer_keypair = Keypair.from_secret(settings.relayer_secret_key) if settings.relayer_secret_key else None
 
     async def close(self) -> None:
         await self._server.close()
@@ -269,9 +268,7 @@ class SorobanContractClient:
             authorizer=agent,
         )
 
-    async def prepare_transfer(
-        self, agent: str, destination: str, token_contract_id: str, amount: int
-    ) -> PreparedAuthorization:
+    async def prepare_transfer(self, agent: str, destination: str, token_contract_id: str, amount: int) -> PreparedAuthorization:
         return await self._prepare_authorization(
             contract_id=token_contract_id,
             function_name=TOKEN_FN_TRANSFER,
@@ -297,8 +294,10 @@ class SorobanContractClient:
         outcome = _parse_spend_outcome(get_result.result_meta_xdr)
         if outcome.approved:
             return SpendAuthorization(
-                authorized=True, tx_hash=tx_hash,
-                spent_today=outcome.spent_today, remaining_today=outcome.remaining_today,
+                authorized=True,
+                tx_hash=tx_hash,
+                spent_today=outcome.spent_today,
+                remaining_today=outcome.remaining_today,
             )
         return SpendAuthorization(authorized=False, tx_hash=tx_hash, reason=f"Rejected by the policy contract: {outcome.reason}")
 
@@ -330,9 +329,7 @@ class SorobanContractClient:
         source_account = await self._server.load_account(owner_public_key)
         tx = (
             TransactionBuilder(source_account, self._settings.network_passphrase, base_fee=DEFAULT_BASE_FEE)
-            .append_invoke_contract_function_op(
-                contract_id=self._contract_id, function_name=function_name, parameters=parameters
-            )
+            .append_invoke_contract_function_op(contract_id=self._contract_id, function_name=function_name, parameters=parameters)
             .set_timeout(TX_TIMEOUT_SECONDS)
             .build()
         )
@@ -346,9 +343,7 @@ class SorobanContractClient:
         source_account = Account(source.public_key, sequence=0)
         tx = (
             TransactionBuilder(source_account, self._settings.network_passphrase, base_fee=DEFAULT_BASE_FEE)
-            .append_invoke_contract_function_op(
-                contract_id=self._contract_id, function_name=function_name, parameters=parameters
-            )
+            .append_invoke_contract_function_op(contract_id=self._contract_id, function_name=function_name, parameters=parameters)
             .set_timeout(TX_TIMEOUT_SECONDS)
             .build()
         )

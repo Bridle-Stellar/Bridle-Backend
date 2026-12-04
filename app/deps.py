@@ -2,6 +2,7 @@
 FastAPI dependency providers. Routers depend on these instead of reaching
 into app.state directly, so routers stay easy to unit test with overrides.
 """
+
 from fastapi import Request
 
 from app.config import Settings, get_settings

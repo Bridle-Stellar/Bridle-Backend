@@ -4,6 +4,7 @@ Pydantic request/response models.
 These double as the OpenAPI schema (FastAPI generates /docs from them), so
 field descriptions here are user-facing documentation, not just comments.
 """
+
 from datetime import datetime
 from typing import Literal
 
@@ -54,7 +55,9 @@ class PreparedPayment(BaseModel):
     amount: str
     token: str = Field(description="The resolved SEP-41 token contract ID (native XLM's Stellar Asset Contract, if token was 'native').")
     network_passphrase: str
-    spend_auth_entry_xdr: str = Field(description="Unsigned authorization entry for check_and_record_spend. Sign with stellar_sdk.auth.authorize_entry().")
+    spend_auth_entry_xdr: str = Field(
+        description="Unsigned authorization entry for check_and_record_spend. Sign with stellar_sdk.auth.authorize_entry()."
+    )
     spend_valid_until_ledger: int
     transfer_auth_entry_xdr: str = Field(description="Unsigned authorization entry for the SEP-41 transfer. Sign the same way.")
     transfer_valid_until_ledger: int
@@ -64,7 +67,9 @@ class RelaySubmitRequest(BaseModel):
     agent_public_key: str
     destination: str
     amount: str
-    token: str = Field(description="Same token identifier passed to /relay/prepare ('native' or a contract ID) — this backend re-resolves it.")
+    token: str = Field(
+        description="Same token identifier passed to /relay/prepare ('native' or a contract ID) — this backend re-resolves it."
+    )
     resource: str | None = None
     spend_auth_entry_xdr: str = Field(description="The signed version of the entry returned by /relay/prepare.")
     transfer_auth_entry_xdr: str = Field(description="The signed version of the entry returned by /relay/prepare.")
@@ -82,7 +87,9 @@ class RelayPaymentResponse(BaseModel):
     rejection: RejectionDetail | None = Field(default=None, description="Present only when status is 'rejected'.")
     payment_tx_hash: str | None = Field(default=None, description="Stellar tx hash of the submitted transfer, once confirmed.")
     contract_tx_hash: str | None = Field(default=None, description="Tx hash of the on-chain check_and_record_spend call.")
-    spent_today: float | None = Field(default=None, description="Total spend for the current UTC day, per the contract, after this payment.")
+    spent_today: float | None = Field(
+        default=None, description="Total spend for the current UTC day, per the contract, after this payment."
+    )
     remaining_today: float | None = Field(default=None, description="Remaining daily budget after this payment.")
 
 
@@ -174,7 +181,9 @@ class PolicyResponse(BaseModel):
         description="daily_cap minus spent_today, per get_spend_status(). Can be negative if the cap was lowered below today's spend."
     )
     period_start: datetime = Field(description="Start (00:00 UTC) of the day spent_today covers.")
-    fetched_at: datetime = Field(description="When this backend read these values from the chain (UTC). Older than now by at most the cache TTL unless ?fresh=true.")
+    fetched_at: datetime = Field(
+        description="When this backend read these values from the chain (UTC). Older than now by at most the cache TTL unless ?fresh=true."
+    )
 
 
 class PolicyUnavailableDetail(BaseModel):
@@ -243,7 +252,9 @@ class TransferOwnershipRequest(OwnerActionRequest):
 
 
 class AcceptOwnershipRequest(BaseModel):
-    pending_owner_public_key: str = Field(description="Public key of the pending owner accepting the transfer — this wallet signs the returned transaction.")
+    pending_owner_public_key: str = Field(
+        description="Public key of the pending owner accepting the transfer — this wallet signs the returned transaction."
+    )
 
 
 class ErrorResponse(BaseModel):

@@ -6,6 +6,7 @@ future mainnet deployment lives here, sourced from environment variables
 (see .env.example). Nothing in this module should ever hold a literal
 secret or network-specific value — that defeats the point.
 """
+
 from functools import lru_cache
 from typing import Literal
 

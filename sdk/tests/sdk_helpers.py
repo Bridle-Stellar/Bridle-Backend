@@ -3,6 +3,7 @@
 These tests run in a CI job that installs nothing but `bridle-sdk` and
 pytest, so nothing here may import from the backend's `app` package.
 """
+
 from __future__ import annotations
 
 from stellar_sdk import Address

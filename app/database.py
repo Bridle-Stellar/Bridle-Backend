@@ -6,6 +6,7 @@ path to a postgresql+asyncpg URL is the only change needed to move to
 Postgres. Nothing elsewhere in the app should import a driver-specific
 type or construct raw SQL.
 """
+
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 

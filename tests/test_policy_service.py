@@ -3,6 +3,7 @@ Unit tests for the local pre-check logic. Mirrors the scenarios expected
 of the contract's own test suite so the two layers can't silently drift
 apart: over cap, over per-call max, not allowlisted, kill switch on.
 """
+
 from app.models import RejectionReason
 from app.services.policy_service import precheck_payment
 from app.services.soroban_client import PolicyState

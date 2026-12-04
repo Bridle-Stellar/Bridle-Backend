@@ -1,4 +1,5 @@
 """Exceptions surfaced by BridleClient, mirroring the relay's structured rejections."""
+
 from __future__ import annotations
 
 

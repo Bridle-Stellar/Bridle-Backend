@@ -28,6 +28,7 @@ requested token, and the matching `check_and_record_spend`, with no nested
 authorizations. Pass `contract_id` (and ideally `network_passphrase`) to also
 pin which Bridle Contract instance and network the entries are for.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -93,26 +94,40 @@ class BridleClient:
     def pay(self, destination: str, amount: str | int, token: str = "native", resource: str | None = None) -> PaymentResult:
         """Synchronous payment attempt. Raises BridleRejected on policy denial."""
         with httpx.Client(timeout=self._timeout) as http:
-            prepared = self._handle_prepare(http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource)))
+            prepared = self._handle_prepare(
+                http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource))
+            )
             submit_body = self._sign(prepared, destination, amount, token, resource)
             return self._handle_submit(http.post(f"{self._base_url}/relay/submit", json=submit_body))
 
     async def pay_async(self, destination: str, amount: str | int, token: str = "native", resource: str | None = None) -> PaymentResult:
         """Async payment attempt, for agent frameworks already running an event loop."""
         async with httpx.AsyncClient(timeout=self._timeout) as http:
-            prepared = self._handle_prepare(await http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource)))
+            prepared = self._handle_prepare(
+                await http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource))
+            )
             submit_body = self._sign(prepared, destination, amount, token, resource)
             return self._handle_submit(await http.post(f"{self._base_url}/relay/submit", json=submit_body))
 
     # -- internals ------------------------------------------------------------------
 
     def _prepare_body(self, destination: str, amount: str | int, token: str, resource: str | None) -> dict:
-        return {"agent_public_key": self._agent.public_key, "destination": destination, "amount": str(amount), "token": token, "resource": resource}
+        return {
+            "agent_public_key": self._agent.public_key,
+            "destination": destination,
+            "amount": str(amount),
+            "token": token,
+            "resource": resource,
+        }
 
     def _sign(self, prepared: dict, destination: str, amount: str | int, token: str, resource: str | None) -> dict:
         self._verify_prepared(prepared, destination, amount, token)
-        signed_spend = authorize_entry(prepared["spend_auth_entry_xdr"], self._agent, prepared["spend_valid_until_ledger"], prepared["network_passphrase"])
-        signed_transfer = authorize_entry(prepared["transfer_auth_entry_xdr"], self._agent, prepared["transfer_valid_until_ledger"], prepared["network_passphrase"])
+        signed_spend = authorize_entry(
+            prepared["spend_auth_entry_xdr"], self._agent, prepared["spend_valid_until_ledger"], prepared["network_passphrase"]
+        )
+        signed_transfer = authorize_entry(
+            prepared["transfer_auth_entry_xdr"], self._agent, prepared["transfer_valid_until_ledger"], prepared["network_passphrase"]
+        )
         return {
             "agent_public_key": self._agent.public_key,
             "destination": destination,
@@ -182,6 +197,7 @@ class BridleClient:
             message=rejection.get("message", "Payment rejected."),
             transaction_id=body.get("transaction_id"),
         )
+
 
 CHECK_AND_RECORD_SPEND = "check_and_record_spend"
 TRANSFER = "transfer"

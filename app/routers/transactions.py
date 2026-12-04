@@ -7,6 +7,7 @@ is plain limit/offset, which is sufficient for a single-agent, single-owner
 v1 deployment's data volumes; if that stops being true, switching to
 keyset pagination only touches this file.
 """
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -54,13 +55,7 @@ async def list_transactions(
     count_stmt = select(func.count()).select_from(Transaction).where(*filters)
     total = (await db.execute(count_stmt)).scalar_one()
 
-    stmt = (
-        select(Transaction)
-        .where(*filters)
-        .order_by(Transaction.created_at.desc())
-        .limit(limit)
-        .offset(offset)
-    )
+    stmt = select(Transaction).where(*filters).order_by(Transaction.created_at.desc()).limit(limit).offset(offset)
     rows = (await db.execute(stmt)).scalars().all()
 
     return TransactionPage(
@@ -126,8 +121,7 @@ async def stats(
     )
     by_dest_rows = (await db.execute(by_dest_stmt)).all()
     by_destination = [
-        DestinationSpend(destination=row.destination, total_spent=float(row.total), payment_count=row.payment_count)
-        for row in by_dest_rows
+        DestinationSpend(destination=row.destination, total_spent=float(row.total), payment_count=row.payment_count) for row in by_dest_rows
     ]
 
     rows = (await db.execute(select(Transaction).where(*filters))).scalars().all()

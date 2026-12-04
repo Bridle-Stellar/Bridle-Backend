@@ -8,6 +8,7 @@ Runs with only the SDK's own dependencies installed (see the `sdk` job in
 .github/workflows/ci.yml). The end-to-end variant that goes through the
 real backend lives in tests/test_sdk_client.py.
 """
+
 import pytest
 from sdk_helpers import TEST_NETWORK_PASSPHRASE, TEST_VALID_UNTIL_LEDGER, build_unsigned_entry
 from stellar_sdk import Asset, Keypair, scval
@@ -25,7 +26,9 @@ CONTRACT_ID = StrKey.encode_contract(b"\x01" * 32)
 AMOUNT = 1000
 
 
-def _spend_entry(*, contract=CONTRACT_ID, function=CHECK_AND_RECORD_SPEND, agent=None, destination=DEST, token=NATIVE, amount=AMOUNT, authorizer=None):
+def _spend_entry(
+    *, contract=CONTRACT_ID, function=CHECK_AND_RECORD_SPEND, agent=None, destination=DEST, token=NATIVE, amount=AMOUNT, authorizer=None
+):
     agent = agent or AGENT.public_key
     return build_unsigned_entry(
         contract,
@@ -67,7 +70,9 @@ def _with_sub_invocation(entry_xdr: str) -> str:
 
 
 def test_sign_produces_valid_entries_for_the_agent():
-    body = _client(contract_id=CONTRACT_ID, network_passphrase=TEST_NETWORK_PASSPHRASE)._sign(_prepared(), DEST, str(AMOUNT), "native", None)
+    body = _client(contract_id=CONTRACT_ID, network_passphrase=TEST_NETWORK_PASSPHRASE)._sign(
+        _prepared(), DEST, str(AMOUNT), "native", None
+    )
 
     spend = _decode_entry(body["spend_auth_entry_xdr"])
     assert spend.contract_id == CONTRACT_ID

@@ -309,7 +309,7 @@ from bridle_sdk import BridleClient, BridleRejected
 client = BridleClient(
     relay_url="http://localhost:8000",
     agent_secret_key="S...",
-    contract_id="C...",                                    # pin your Bridle Contract instance
+    contract_id="C...",  # pin your Bridle Contract instance
     network_passphrase="Test SDF Network ; September 2015",
 )
 try:

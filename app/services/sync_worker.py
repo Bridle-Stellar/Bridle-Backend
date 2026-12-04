@@ -7,6 +7,7 @@ v1 is a plain polling loop, not an event-streaming pipeline, per the
 repo's stated non-goals — see README "Tuning the sync worker" for how to
 adjust the interval.
 """
+
 from __future__ import annotations
 
 import asyncio

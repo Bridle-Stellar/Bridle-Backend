@@ -12,6 +12,7 @@ Kept as pure functions (no I/O) so it's trivial to unit test against the
 same scenarios as the contract's own test suite: over cap, over per-call
 max, not allowlisted, kill switch on.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -60,8 +61,7 @@ def precheck_payment(policy: PolicyState, destination: str, amount: int) -> PreC
             approved=False,
             reason=RejectionReason.DAILY_CAP_EXCEEDED,
             message=(
-                f"Amount {amount} would bring today's spend to "
-                f"{policy.spent_today + amount}, exceeding the cap of {policy.daily_cap}."
+                f"Amount {amount} would bring today's spend to {policy.spent_today + amount}, exceeding the cap of {policy.daily_cap}."
             ),
         )
 

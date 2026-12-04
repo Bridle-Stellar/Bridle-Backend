@@ -19,6 +19,7 @@ given cannot be authorized under current policy), so /relay/submit returns
 403 Forbidden with a structured body — not a generic 500, and not 402
 Payment Required (which would mean "no payment was attempted yet").
 """
+
 from __future__ import annotations
 
 import logging
@@ -80,7 +81,9 @@ async def prepare_payment(
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
-        tx = await _log(db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message)
+        tx = await _log(
+            db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message
+        )
         raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
 
     try:
@@ -132,7 +135,9 @@ async def submit_payment(
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
-        tx = await _log(db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message)
+        tx = await _log(
+            db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message
+        )
         raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
 
     try:
@@ -140,20 +145,41 @@ async def submit_payment(
     except SorobanCallError as exc:
         logger.exception("check_and_record_spend submission failed")
         tx = await _log(
-            db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED,
-            RejectionReason.UPSTREAM_ERROR, "Could not reach the policy contract.",
+            db,
+            payload.agent_public_key,
+            payload.destination,
+            payload.token,
+            amount,
+            PaymentStatus.REJECTED,
+            RejectionReason.UPSTREAM_ERROR,
+            "Could not reach the policy contract.",
         )
-        raise _rejection(tx.id, RejectionReason.UPSTREAM_ERROR, "Could not reach the policy contract.", payload.destination, payload.amount, payload.token) from exc
+        raise _rejection(
+            tx.id,
+            RejectionReason.UPSTREAM_ERROR,
+            "Could not reach the policy contract.",
+            payload.destination,
+            payload.amount,
+            payload.token,
+        ) from exc
 
     cache.invalidate()
 
     if not authorization.authorized:
         tx = await _log(
-            db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED,
-            RejectionReason.CHAIN_AUTHORIZATION_DENIED, authorization.reason or "Denied by on-chain policy check.",
+            db,
+            payload.agent_public_key,
+            payload.destination,
+            payload.token,
+            amount,
+            PaymentStatus.REJECTED,
+            RejectionReason.CHAIN_AUTHORIZATION_DENIED,
+            authorization.reason or "Denied by on-chain policy check.",
             contract_tx_hash=authorization.tx_hash or None,
         )
-        raise _rejection(tx.id, RejectionReason.CHAIN_AUTHORIZATION_DENIED, authorization.reason, payload.destination, payload.amount, payload.token)
+        raise _rejection(
+            tx.id, RejectionReason.CHAIN_AUTHORIZATION_DENIED, authorization.reason, payload.destination, payload.amount, payload.token
+        )
 
     try:
         payment_hash = await client.submit_transfer(payload.transfer_auth_entry_xdr)
@@ -163,7 +189,13 @@ async def submit_payment(
         # approved-but-undelivered so it's visible for manual follow-up.
         logger.error("Payment authorized on-chain but delivery failed: %s", exc)
         tx = await _log(
-            db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.APPROVED, None,
+            db,
+            payload.agent_public_key,
+            payload.destination,
+            payload.token,
+            amount,
+            PaymentStatus.APPROVED,
+            None,
             f"Authorized on-chain (tx {authorization.tx_hash}) but delivery failed: {exc}",
             contract_tx_hash=authorization.tx_hash,
         )
@@ -176,8 +208,16 @@ async def submit_payment(
         ) from exc
 
     tx = await _log(
-        db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.APPROVED, None, None,
-        contract_tx_hash=authorization.tx_hash, payment_tx_hash=payment_hash,
+        db,
+        payload.agent_public_key,
+        payload.destination,
+        payload.token,
+        amount,
+        PaymentStatus.APPROVED,
+        None,
+        None,
+        contract_tx_hash=authorization.tx_hash,
+        payment_tx_hash=payment_hash,
     )
     return RelayPaymentResponse(
         status=PaymentStatus.APPROVED,
@@ -199,7 +239,9 @@ def _parse_amount(amount: str) -> int:
     try:
         value = int(amount)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"amount must be an integer string in the token's smallest unit, got {amount!r}") from exc
+        raise HTTPException(
+            status_code=400, detail=f"amount must be an integer string in the token's smallest unit, got {amount!r}"
+        ) from exc
     if value <= 0:
         raise HTTPException(status_code=400, detail="amount must be positive")
     return value
@@ -212,8 +254,15 @@ def _decode_or_400(entry_xdr: str) -> DecodedInvocation:
         raise HTTPException(status_code=400, detail=f"Could not decode authorization entry: {exc}") from exc
 
 
-def _validate_spend_invocation(decoded: DecodedInvocation, payload: RelaySubmitRequest, settings: Settings, token_contract_id: str, amount: int) -> None:
-    expected = (settings.bridle_contract_id, CONTRACT_FN_CHECK_AND_RECORD_SPEND, [payload.agent_public_key, payload.destination, token_contract_id, amount], payload.agent_public_key)
+def _validate_spend_invocation(
+    decoded: DecodedInvocation, payload: RelaySubmitRequest, settings: Settings, token_contract_id: str, amount: int
+) -> None:
+    expected = (
+        settings.bridle_contract_id,
+        CONTRACT_FN_CHECK_AND_RECORD_SPEND,
+        [payload.agent_public_key, payload.destination, token_contract_id, amount],
+        payload.agent_public_key,
+    )
     actual = (decoded.contract_id, decoded.function_name, decoded.args, decoded.authorizer)
     if actual != expected:
         raise HTTPException(status_code=400, detail="Signed spend authorization does not match the declared payment.")
@@ -260,7 +309,9 @@ async def _log(
     return tx
 
 
-def _rejection(transaction_id: str, reason: RejectionReason, message: str | None, destination: str, amount: str, token: str) -> HTTPException:
+def _rejection(
+    transaction_id: str, reason: RejectionReason, message: str | None, destination: str, amount: str, token: str
+) -> HTTPException:
     return HTTPException(
         status_code=403,
         detail=RelayPaymentResponse(

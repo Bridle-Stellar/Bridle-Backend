@@ -2,6 +2,7 @@
 The SDK against the real backend app (in-process). The SDK's own unit
 tests, which need only the SDK's dependencies, live in sdk/tests/.
 """
+
 import httpx
 import pytest
 from stellar_sdk import Keypair

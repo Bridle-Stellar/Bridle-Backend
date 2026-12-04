@@ -48,7 +48,7 @@ policy check to a different contract:
 client = BridleClient(
     relay_url="https://your-bridle-instance",
     agent_secret_key="S...",
-    contract_id="C...",                                  # your Bridle Contract instance
+    contract_id="C...",  # your Bridle Contract instance
     network_passphrase="Test SDF Network ; September 2015",
 )
 ```

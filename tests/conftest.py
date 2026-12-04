@@ -11,6 +11,7 @@ Tests never touch a real Soroban RPC endpoint or a real database file:
   (real network calls) are faked with canned results.
 - The database is an in-memory SQLite engine, fresh per test.
 """
+
 from __future__ import annotations
 
 import os
@@ -135,7 +136,8 @@ class FakeSorobanClient:
         from app.services.soroban_client import CONTRACT_FN_CHECK_AND_RECORD_SPEND
 
         entry_xdr = build_unsigned_entry(
-            TEST_CONTRACT_ID, CONTRACT_FN_CHECK_AND_RECORD_SPEND,
+            TEST_CONTRACT_ID,
+            CONTRACT_FN_CHECK_AND_RECORD_SPEND,
             [scval.to_address(agent), scval.to_address(destination), scval.to_address(token_contract_id), scval.to_int128(amount)],
             authorizer=agent,
         )
@@ -147,7 +149,8 @@ class FakeSorobanClient:
         from app.services.soroban_client import TOKEN_FN_TRANSFER
 
         entry_xdr = build_unsigned_entry(
-            token_contract_id, TOKEN_FN_TRANSFER,
+            token_contract_id,
+            TOKEN_FN_TRANSFER,
             [scval.to_address(agent), scval.to_address(destination), scval.to_int128(amount)],
             authorizer=agent,
         )
@@ -171,8 +174,10 @@ class FakeSorobanClient:
             token=self.policy.token,
         )
         return SpendAuthorization(
-            authorized=True, tx_hash="spendhash" + str(len(self.spend_calls)),
-            spent_today=self.policy.spent_today, remaining_today=self.policy.daily_cap - self.policy.spent_today,
+            authorized=True,
+            tx_hash="spendhash" + str(len(self.spend_calls)),
+            spent_today=self.policy.spent_today,
+            remaining_today=self.policy.daily_cap - self.policy.spent_today,
         )
 
     async def submit_transfer(self, signed_entry_xdr: str) -> str:

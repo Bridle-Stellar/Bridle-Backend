@@ -11,6 +11,7 @@ this backend over real HTTP with a real SorobanContractClient, and drives it
 with the real SDK. Nothing is faked; no secrets are needed or kept. See
 docs/INTEGRATION_TESTING.md.
 """
+
 from __future__ import annotations
 
 import os

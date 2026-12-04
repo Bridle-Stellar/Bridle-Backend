@@ -5,6 +5,7 @@ Wires together the database, the Soroban client, the policy cache, and the
 background sync worker at startup, and tears them down cleanly at
 shutdown. Run with: uvicorn app.main:app --reload
 """
+
 from __future__ import annotations
 
 import logging

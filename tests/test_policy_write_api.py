@@ -2,6 +2,7 @@
 Argument encoding of the policy write proxy, checked against the function
 signatures in Bridle-Contract's docs/INTERFACE.md ("Functions").
 """
+
 import pytest
 from stellar_sdk import Keypair
 from stellar_sdk import xdr as stellar_xdr
