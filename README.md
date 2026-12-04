@@ -278,6 +278,32 @@ from `app/schemas.py`). Payments require signing, so they can't be
 demonstrated with plain curl — use the SDK (see below) or the equivalent
 snippet here. Everything else is a normal curl-able REST call.
 
+### `GET /health` and `GET /ready` — probes
+
+`/health` is liveness: it answers `{"status": "ok"}` whenever the process
+serves HTTP and checks nothing else. `/ready` is readiness: 200 when every
+check passes, 503 otherwise, same body either way:
+
+```json
+{"status": "ready", "checks": {
+  "database": {"ok": true},
+  "rpc": {"ok": true, "network_passphrase": "Test SDF Network ; September 2015"},
+  "contract": {"ok": true, "contract_id": "C...", "version_check": "unavailable"}}}
+```
+
+- `database`: `SELECT 1` succeeds.
+- `rpc`: the RPC answers `getNetwork` *and* serves the network
+  `NETWORK_PASSPHRASE` names. A mismatch fails the check.
+- `contract`: `BRIDLE_CONTRACT_ID` is set and is a valid contract address.
+  Checking the deployed contract's `version()` needs Bridle Contract v0.2;
+  until this backend targets it, `version_check` is `"unavailable"`.
+
+A failed check's `error` holds a short reason (only the exception type for
+unexpected errors; details go to the log). Each check has a
+`READY_CHECK_TIMEOUT_SECONDS` budget (default 3), and the result is reused
+for `READY_CACHE_SECONDS` (default 2) so frequent probes don't each cost an
+RPC call. Neither probe needs an API key or is rate limited.
+
 ### `POST /relay/prepare` + `POST /relay/submit` — the core relay
 
 ```python
@@ -525,6 +551,7 @@ app/
   migrations.py      Runs Alembic at startup; adopts v0.1 databases
 migrations/          Alembic environment and revisions (alembic.ini at the root)
   routers/
+    health.py        GET /health (liveness), GET /ready (readiness)
     relay.py         POST /relay/prepare, POST /relay/submit
     transactions.py  GET /transactions, /transactions/summary, /transactions/stats
     policy.py        GET /policy, POST /policy/* (owner-only contract calls, see above)

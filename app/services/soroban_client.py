@@ -236,6 +236,10 @@ class SorobanContractClient:
         """Convenience read for the local pre-check, in the shape policy_service.py needs."""
         return (await self.get_policy_view()).to_state()
 
+    async def rpc_network_passphrase(self) -> str:
+        """The passphrase of the network the RPC endpoint serves (getNetwork)."""
+        return (await self._server.get_network()).passphrase
+
     async def latest_ledger(self) -> int:
         health = await self._server.get_latest_ledger()
         return health.sequence

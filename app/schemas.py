@@ -257,5 +257,22 @@ class AcceptOwnershipRequest(BaseModel):
     )
 
 
+# ---------------------------------------------------------------------------
+# Probes
+# ---------------------------------------------------------------------------
+
+
+class ReadinessCheck(BaseModel):
+    model_config = {"extra": "allow"}  # checks add their own details, e.g. contract_id
+
+    ok: bool
+    error: str | None = Field(default=None, description="Why the check failed. Absent when ok.")
+
+
+class ReadinessResponse(BaseModel):
+    status: Literal["ready", "not_ready"]
+    checks: dict[str, ReadinessCheck] = Field(description="One entry per dependency: database, rpc, contract.")
+
+
 class ErrorResponse(BaseModel):
     detail: str

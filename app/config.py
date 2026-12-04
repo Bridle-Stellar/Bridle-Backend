@@ -165,6 +165,13 @@ class Settings(BaseSettings):
     )
     rate_limit_window_seconds: float = Field(default=60.0, gt=0, description="Window the two limits above are measured over.")
 
+    ready_check_timeout_seconds: float = Field(default=3.0, gt=0, description="Time budget for each dependency check in GET /ready.")
+    ready_cache_seconds: float = Field(
+        default=2.0,
+        ge=0,
+        description="GET /ready reuses its last result for this long, so frequent probes don't each cost an RPC call.",
+    )
+
     # --- Logging -------------------------------------------------------------------------
     log_level: str = Field(default="INFO", description="Root log level (DEBUG, INFO, WARNING, ...).")
     log_format: Literal["json", "text"] = Field(

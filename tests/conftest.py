@@ -188,6 +188,14 @@ class FakeSorobanClient:
         self.transfer_calls.append(signed_entry_xdr)
         return "transferhash" + str(len(self.transfer_calls))
 
+    rpc_error: Exception | None = None
+    rpc_passphrase: str = TEST_NETWORK_PASSPHRASE
+
+    async def rpc_network_passphrase(self) -> str:
+        if self.rpc_error is not None:
+            raise self.rpc_error
+        return self.rpc_passphrase
+
     async def fetch_new_events(self, start_ledger: int, limit: int = 100):
         return []
 
