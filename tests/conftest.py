@@ -30,6 +30,7 @@ from app.config import Settings
 from app.database import Base, get_db
 from app.deps import get_app_settings
 from app.main import app
+from app.security import API_KEY_HEADER, RateLimiters, hash_api_key
 from app.services.policy_cache import PolicyStateCache
 from app.services.soroban_client import (
     AllowlistEntry,
@@ -45,6 +46,9 @@ TEST_NETWORK_PASSPHRASE = "Test SDF Network ; September 2015"
 TEST_CONTRACT_ID = StrKey.encode_contract(os.urandom(32))
 TEST_VALID_UNTIL_LEDGER = 1_000_000
 TEST_OWNER = Keypair.random().public_key
+# The key the shared `client` fixture authenticates with.
+TEST_API_KEY = "test-key-" + os.urandom(8).hex()
+
 TEST_PERIOD_START = 1791417600  # 2026-10-08T00:00:00Z
 
 # Real, StrKey-valid addresses — needed anywhere a value actually flows
@@ -204,6 +208,17 @@ def default_policy(**overrides) -> PolicyState:
     return PolicyState(**base)
 
 
+def make_settings(**overrides) -> Settings:
+    base: dict = dict(
+        bridle_contract_id=TEST_CONTRACT_ID,
+        network_passphrase=TEST_NETWORK_PASSPHRASE,
+        bridle_env="test",
+        bridle_api_keys=hash_api_key(TEST_API_KEY),
+    )
+    base.update(overrides)
+    return Settings(**base)
+
+
 @pytest_asyncio.fixture
 async def db_engine():
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -233,15 +248,16 @@ async def client(session_factory, fake_client):
         async with session_factory() as session:
             yield session
 
-    test_settings = Settings(bridle_contract_id=TEST_CONTRACT_ID, network_passphrase=TEST_NETWORK_PASSPHRASE)
+    test_settings = make_settings()
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_app_settings] = lambda: test_settings
     app.state.soroban_client = fake_client
     app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
+    app.state.rate_limiters = RateLimiters(test_settings)
 
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(transport=transport, base_url="http://test", headers={API_KEY_HEADER: TEST_API_KEY}) as ac:
         yield ac
 
     app.dependency_overrides.clear()

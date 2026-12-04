@@ -7,15 +7,17 @@ future mainnet deployment lives here, sourced from environment variables
 secret or network-specific value — that defeats the point.
 """
 
+import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # hide_input_in_errors: a validation error must never echo env values such as RELAYER_SECRET_KEY.
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True)
 
     # --- Stellar / Soroban -------------------------------------------------
     stellar_network: Literal["testnet", "futurenet", "mainnet"] = Field(
@@ -116,9 +118,73 @@ class Settings(BaseSettings):
         ),
     )
 
+    # --- Deployment environment -----------------------------------------------------
+    bridle_env: Literal["development", "test", "production"] = Field(
+        default="development",
+        description="Deployment environment. 'production' refuses unsafe switches such as BRIDLE_AUTH_DISABLED.",
+    )
+
+    # --- API authentication -----------------------------------------------------------
+    # Clients send their key in the X-API-Key header. This service stores only
+    # SHA-256 digests of the keys (generate a key and its digest with
+    # `python -m app.security new-key`), so a leaked environment does not leak
+    # usable keys. Protected: /relay/* and /transactions/*.
+    bridle_api_keys: str = Field(
+        default="",
+        description=(
+            "Comma-separated SHA-256 hex digests of the API keys allowed to call protected routes. "
+            "Empty means no key is valid: protected routes answer 401 until one is configured."
+        ),
+    )
+    bridle_auth_disabled: bool = Field(
+        default=False,
+        description="Development only: skip API key checks. Logged as a warning at startup and refused when BRIDLE_ENV=production.",
+    )
+
+    # --- Rate limiting -----------------------------------------------------------------
+    # In-memory token buckets, per process. Running several worker processes
+    # multiplies the effective limit by the number of workers.
+    rate_limit_enabled: bool = Field(default=True, description="Set to false to turn rate limiting off entirely.")
+    rate_limit_per_ip: int = Field(
+        default=120,
+        ge=1,
+        description="Requests per client IP per rate_limit_window_seconds, on every route except /health and /ready.",
+    )
+    rate_limit_per_key: int = Field(
+        default=60,
+        ge=1,
+        description="Requests per API key per rate_limit_window_seconds, on protected routes.",
+    )
+    rate_limit_window_seconds: float = Field(default=60.0, gt=0, description="Window the two limits above are measured over.")
+
+    # --- Logging -------------------------------------------------------------------------
+    log_level: str = Field(default="INFO", description="Root log level (DEBUG, INFO, WARNING, ...).")
+    log_format: Literal["json", "text"] = Field(
+        default="json", description="'json' for one JSON object per line; 'text' for local reading."
+    )
+
+    @model_validator(mode="after")
+    def _check_safety(self) -> "Settings":
+        if self.bridle_auth_disabled and self.bridle_env == "production":
+            raise ValueError("BRIDLE_AUTH_DISABLED=true is refused when BRIDLE_ENV=production.")
+        for digest in self.api_key_digests:
+            if not _SHA256_HEX.fullmatch(digest):
+                raise ValueError(
+                    "BRIDLE_API_KEYS must hold SHA-256 hex digests of keys, not the keys themselves. "
+                    "Generate a key and its digest with: python -m app.security new-key"
+                )
+        return self
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+
+    @property
+    def api_key_digests(self) -> list[str]:
+        return [d.strip().lower() for d in self.bridle_api_keys.split(",") if d.strip()]
+
+
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 @lru_cache

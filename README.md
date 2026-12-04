@@ -144,6 +144,7 @@ pip install --no-deps -e sdk/  # optional, for local SDK development
 
 cp .env.example .env
 # edit .env: at minimum set BRIDLE_CONTRACT_ID and RELAYER_SECRET_KEY
+python -m app.security new-key   # prints a key for clients and its digest for BRIDLE_API_KEYS
 
 uvicorn app.main:app --reload
 ```
@@ -170,6 +171,54 @@ Notable ones:
 | `AUTH_ENTRY_VALIDITY_LEDGERS` | How long a prepared authorization entry stays valid for the agent to sign and return (~5 min default) |
 | `SYNC_POLL_INTERVAL_SECONDS` | How often the sync worker polls for new chain events |
 | `POLICY_CACHE_TTL_SECONDS` | How long a policy snapshot is reused before re-reading the chain for the local pre-check |
+| `BRIDLE_API_KEYS` | Comma-separated SHA-256 digests of accepted API keys (see "Authentication and rate limits") |
+| `BRIDLE_ENV` | `development` (default), `test` or `production`; production refuses `BRIDLE_AUTH_DISABLED` |
+| `BRIDLE_AUTH_DISABLED` | Development only: skip API key checks (logged as a warning) |
+| `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` / `RATE_LIMIT_WINDOW_SECONDS` | Request limits (defaults 120 per IP and 60 per key, per 60s) |
+| `LOG_FORMAT` / `LOG_LEVEL` | `json` (default) or `text`; root log level |
+
+## Authentication and rate limits
+
+| Routes | API key | Rate limit |
+|---|---|---|
+| `/relay/*`, `/transactions/*` | required, `X-API-Key` header | per IP and per key |
+| `/policy`, `/policy/*` | not required | per IP |
+| `/health`, `/docs`, `/openapi.json` | not required | none |
+
+`/policy` stays open because it serves the contract's own public state and
+its write routes only build *unsigned* transactions; it is still limited
+per IP, since each call can cost an RPC round trip.
+
+- **Keys.** `python -m app.security new-key` prints a new key and its
+  SHA-256 digest. Give the key to the client; put only the digest in
+  `BRIDLE_API_KEYS` (comma-separated for several clients). The service never
+  stores a usable key, and startup fails if a value there is not a digest.
+  Comparison is constant-time. With no digests configured, protected routes
+  answer 401 to everyone.
+- **401** for a missing or wrong key: `{"detail": {"error": "unauthorized", "message": "..."}}`
+  with a `WWW-Authenticate: X-API-Key` header.
+- **429** over a limit: `{"detail": {"error": "rate_limited", "message": "...", "retry_after": 30}}`
+  with a `Retry-After` header in whole seconds. The per-IP limit is checked
+  before the key, so key guessing is limited too.
+- Limits are token buckets held **in process memory**: they reset on
+  restart and each worker process has its own. Behind a reverse proxy, run
+  uvicorn with `--proxy-headers --forwarded-allow-ips=<proxy IP>` so the
+  limit applies to the real client address, not the proxy's.
+- **Local development** can set `BRIDLE_AUTH_DISABLED=true`. The service
+  logs a warning at startup, and refuses to start if `BRIDLE_ENV=production`.
+
+### Request IDs and logs
+
+Every response has an `X-Request-ID` header (the caller's own value is kept
+if it is 1-128 characters of `A-Z a-z 0-9 . _ -`). Logs are one JSON object
+per line (`LOG_FORMAT=json`), and every line written during a request
+carries its `request_id` (and `api_key_id`, the first 12 characters of the
+key's digest, once authenticated). One `bridle.request` line per request
+records method, path (never the query string), status and duration;
+uvicorn's own access log is switched off in favor of it. Request bodies,
+API keys and secret seeds are never logged, and a filter redacts any secret
+seed or long base64 run (such as authorization-entry XDR) that reaches a
+log message anyway.
 
 ## Running the sync worker
 
@@ -309,6 +358,7 @@ from bridle_sdk import BridleClient, BridleRejected
 client = BridleClient(
     relay_url="http://localhost:8000",
     agent_secret_key="S...",
+    api_key="brdl_...",  # issued by the relay's operator, sent as X-API-Key
     contract_id="C...",  # pin your Bridle Contract instance
     network_passphrase="Test SDF Network ; September 2015",
 )
@@ -323,7 +373,9 @@ it decodes both entries and raises `BridleVerificationError` (nothing
 signed, nothing sent) unless the `transfer` is exactly `amount` to
 `destination` on the requested token, the `check_and_record_spend` matches,
 both are for this agent, and neither carries nested authorizations.
-`contract_id` and `network_passphrase` are optional but recommended. They
+A refused key raises `BridleAuthError` and a 429 raises `BridleRateLimited`
+(with `retry_after`); in both cases nothing was signed. `contract_id` and
+`network_passphrase` are optional but recommended. They
 also pin which contract runs the policy check and which network it's on.
 
 `agent_secret_key` is the Stellar secret key for the agent identity
@@ -433,6 +485,8 @@ app/
   models.py          ORM models (Transaction, ContractEvent, SyncCursor)
   schemas.py         Pydantic request/response models (also the OpenAPI schema)
   deps.py            FastAPI dependency providers
+  security.py        API key check, rate limits, `python -m app.security new-key`
+  logging_config.py  JSON logs, request IDs, log redaction
   routers/
     relay.py         POST /relay/prepare, POST /relay/submit
     transactions.py  GET /transactions, /transactions/summary, /transactions/stats

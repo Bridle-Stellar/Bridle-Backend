@@ -11,22 +11,27 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.database import init_db
+from app.logging_config import REQUEST_ID_HEADER, configure_logging, request_context_middleware
 from app.routers import policy, relay, transactions
+from app.security import RateLimiters, limit_by_ip, log_startup_security_warnings, require_api_key
 from app.services.policy_cache import PolicyStateCache
 from app.services.soroban_client import SorobanContractClient
 from app.services.sync_worker import SyncWorker
 
-logging.basicConfig(level=logging.INFO)
+_settings = get_settings()
+configure_logging(_settings.log_level, _settings.log_format)
+logger = logging.getLogger("bridle.main")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    log_startup_security_warnings(settings)
     await init_db()
 
     client = SorobanContractClient(settings)
@@ -59,17 +64,25 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-settings = get_settings()
+app.state.rate_limiters = RateLimiters(_settings)
+
+# Registered before CORS so CORS is the outermost layer and its headers are
+# also on 401/429 responses.
+app.middleware("http")(request_context_middleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
+    allow_origins=_settings.cors_origins_list,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[REQUEST_ID_HEADER, "Retry-After"],
 )
 
-app.include_router(relay.router)
-app.include_router(transactions.router)
-app.include_router(policy.router)
+# Order matters: the per-IP limit runs before the key check, so guessing
+# keys is rate limited too.
+_protected = [Depends(limit_by_ip), Depends(require_api_key)]
+app.include_router(relay.router, dependencies=_protected)
+app.include_router(transactions.router, dependencies=_protected)
+app.include_router(policy.router, dependencies=[Depends(limit_by_ip)])
 
 
 @app.get("/health", tags=["meta"], summary="Liveness check")

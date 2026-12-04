@@ -5,6 +5,6 @@ source = app, sdk/bridle_sdk
 branch = false
 
 [report]
-fail_under = 79
+fail_under = 82
 show_missing = true
 skip_covered = true
