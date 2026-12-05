@@ -243,10 +243,6 @@ class SorobanContractClient:
         snapshot, status = await asyncio.gather(self.get_policy_snapshot(), self.get_spend_status())
         return PolicyView(snapshot=snapshot, status=status, fetched_at=datetime.now(timezone.utc))
 
-    async def get_policy_state(self) -> PolicyState:
-        """Convenience read for the local pre-check, in the shape policy_service.py needs."""
-        return (await self.get_policy_view()).to_state()
-
     async def rpc_network_passphrase(self) -> str:
         """The passphrase of the network the RPC endpoint serves (getNetwork)."""
         return (await self._server.get_network()).passphrase

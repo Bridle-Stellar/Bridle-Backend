@@ -132,9 +132,6 @@ class FakeSorobanClient:
             fetched_at=datetime.now(timezone.utc),
         )
 
-    async def get_policy_state(self) -> PolicyState:
-        return (await self.get_policy_view()).to_state()
-
     async def prepare_check_and_record_spend(self, agent, destination, token_contract_id, amount) -> PreparedAuthorization:
         from stellar_sdk import scval
 

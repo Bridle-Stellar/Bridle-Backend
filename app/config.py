@@ -20,17 +20,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True)
 
     # --- Stellar / Soroban -------------------------------------------------
-    stellar_network: Literal["testnet", "futurenet", "mainnet"] = Field(
-        default="testnet",
-        description="Which Stellar network this deployment talks to.",
-    )
     soroban_rpc_url: str = Field(
         default="https://soroban-testnet.stellar.org",
         description="Soroban RPC endpoint used for all contract reads, simulation, and submission.",
     )
     network_passphrase: str = Field(
         default="Test SDF Network ; September 2015",
-        description="Network passphrase matching stellar_network — must match soroban_rpc_url.",
+        description="Network passphrase of the network soroban_rpc_url serves; GET /ready checks they match.",
     )
     bridle_contract_id: str = Field(
         default="",
