@@ -1,13 +1,13 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "bridle-sdk"
-version = "0.1.0"
+version = "0.2.0"
 description = "Minimal client SDK for routing agent payments through a Bridle relay."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
 # 3.10 is the floor: stellar-sdk 15.0.0 is the first release that decodes
 # SOROBAN_CREDENTIALS_ADDRESS_V2 authorization entries, and stellar-sdk has
 # required Python >=3.10 since 13.2.0. CI tests every version listed below.
@@ -19,7 +19,6 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "License :: OSI Approved :: MIT License",
 ]
 
 [project.optional-dependencies]
