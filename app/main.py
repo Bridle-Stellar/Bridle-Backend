@@ -60,7 +60,7 @@ app = FastAPI(
         "relayer's, authorizes every spend) and the two-step /relay/prepare + "
         "/relay/submit flow that follows from it."
     ),
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
