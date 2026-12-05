@@ -19,6 +19,7 @@ its own — only the connected wallet's signature can authorize a policy
 change on-chain. The relayer key (see app/services/soroban_client.py)
 is unrelated to and cannot substitute for this.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -84,7 +85,9 @@ async def get_policy(
         view = await asyncio.wait_for(cache.get_view(force_refresh=fresh), timeout=settings.request_timeout_seconds)
     except Exception as exc:  # noqa: BLE001 - any failure to read the chain is a 502, never a fallback policy
         logger.exception("Could not read policy from the chain")
-        message = "Timed out reading policy from the chain." if isinstance(exc, TimeoutError) else f"Could not read policy from the chain: {exc}"
+        message = (
+            "Timed out reading policy from the chain." if isinstance(exc, TimeoutError) else f"Could not read policy from the chain: {exc}"
+        )
         raise HTTPException(status_code=502, detail={"error": "policy_unavailable", "message": message}) from exc
 
     snapshot, status = view.snapshot, view.status
@@ -103,7 +106,9 @@ async def get_policy(
     )
 
 
-async def _build(client: SorobanContractClient, settings: Settings, function_name: str, parameters: list, owner_public_key: str, description: str) -> UnsignedTransactionEnvelope:
+async def _build(
+    client: SorobanContractClient, settings: Settings, function_name: str, parameters: list, owner_public_key: str, description: str
+) -> UnsignedTransactionEnvelope:
     xdr = await client.build_owner_invocation_xdr(function_name, parameters, owner_public_key)
     return UnsignedTransactionEnvelope(xdr=xdr, network_passphrase=settings.network_passphrase, description=description)
 
@@ -115,8 +120,12 @@ async def build_daily_cap_tx(
     settings: Settings = Depends(get_app_settings),
 ) -> UnsignedTransactionEnvelope:
     return await _build(
-        client, settings, CONTRACT_FN_UPDATE_DAILY_CAP, [scval.to_int128(int(payload.daily_cap))],
-        payload.owner_public_key, f"Set daily cap to {payload.daily_cap}",
+        client,
+        settings,
+        CONTRACT_FN_UPDATE_DAILY_CAP,
+        [scval.to_int128(int(payload.daily_cap))],
+        payload.owner_public_key,
+        f"Set daily cap to {payload.daily_cap}",
     )
 
 
@@ -127,8 +136,12 @@ async def build_per_call_max_tx(
     settings: Settings = Depends(get_app_settings),
 ) -> UnsignedTransactionEnvelope:
     return await _build(
-        client, settings, CONTRACT_FN_UPDATE_PER_CALL_MAX, [scval.to_int128(int(payload.per_call_max))],
-        payload.owner_public_key, f"Set per-call max to {payload.per_call_max}",
+        client,
+        settings,
+        CONTRACT_FN_UPDATE_PER_CALL_MAX,
+        [scval.to_int128(int(payload.per_call_max))],
+        payload.owner_public_key,
+        f"Set per-call max to {payload.per_call_max}",
     )
 
 
@@ -139,21 +152,30 @@ async def build_add_allowlist_entry_tx(
     settings: Settings = Depends(get_app_settings),
 ) -> UnsignedTransactionEnvelope:
     return await _build(
-        client, settings, CONTRACT_FN_ADD_ALLOWLIST_ENTRY,
+        client,
+        settings,
+        CONTRACT_FN_ADD_ALLOWLIST_ENTRY,
         [scval.to_address(payload.destination), scval.to_symbol(payload.category)],
-        payload.owner_public_key, f"Approve {payload.destination} ({payload.category})",
+        payload.owner_public_key,
+        f"Approve {payload.destination} ({payload.category})",
     )
 
 
-@router.post("/allowlist/remove", response_model=UnsignedTransactionEnvelope, summary="Build an unsigned remove_allowlist_entry transaction")
+@router.post(
+    "/allowlist/remove", response_model=UnsignedTransactionEnvelope, summary="Build an unsigned remove_allowlist_entry transaction"
+)
 async def build_remove_allowlist_entry_tx(
     payload: RemoveAllowlistEntryRequest,
     client: SorobanContractClient = Depends(get_soroban_client),
     settings: Settings = Depends(get_app_settings),
 ) -> UnsignedTransactionEnvelope:
     return await _build(
-        client, settings, CONTRACT_FN_REMOVE_ALLOWLIST_ENTRY, [scval.to_address(payload.destination)],
-        payload.owner_public_key, f"Revoke {payload.destination}",
+        client,
+        settings,
+        CONTRACT_FN_REMOVE_ALLOWLIST_ENTRY,
+        [scval.to_address(payload.destination)],
+        payload.owner_public_key,
+        f"Revoke {payload.destination}",
     )
 
 
@@ -164,8 +186,12 @@ async def build_add_agent_tx(
     settings: Settings = Depends(get_app_settings),
 ) -> UnsignedTransactionEnvelope:
     return await _build(
-        client, settings, CONTRACT_FN_ADD_AGENT, [scval.to_address(payload.agent)],
-        payload.owner_public_key, f"Register agent {payload.agent}",
+        client,
+        settings,
+        CONTRACT_FN_ADD_AGENT,
+        [scval.to_address(payload.agent)],
+        payload.owner_public_key,
+        f"Register agent {payload.agent}",
     )
 
 
@@ -181,8 +207,12 @@ async def build_remove_agent_tx(
     settings: Settings = Depends(get_app_settings),
 ) -> UnsignedTransactionEnvelope:
     return await _build(
-        client, settings, CONTRACT_FN_REMOVE_AGENT, [scval.to_address(payload.agent)],
-        payload.owner_public_key, f"Deregister agent {payload.agent}",
+        client,
+        settings,
+        CONTRACT_FN_REMOVE_AGENT,
+        [scval.to_address(payload.agent)],
+        payload.owner_public_key,
+        f"Deregister agent {payload.agent}",
     )
 
 
@@ -193,8 +223,12 @@ async def build_kill_switch_tx(
     settings: Settings = Depends(get_app_settings),
 ) -> UnsignedTransactionEnvelope:
     return await _build(
-        client, settings, CONTRACT_FN_SET_KILL_SWITCH, [scval.to_bool(payload.active)],
-        payload.owner_public_key, "Activate kill switch" if payload.active else "Deactivate kill switch",
+        client,
+        settings,
+        CONTRACT_FN_SET_KILL_SWITCH,
+        [scval.to_bool(payload.active)],
+        payload.owner_public_key,
+        "Activate kill switch" if payload.active else "Deactivate kill switch",
     )
 
 
@@ -210,8 +244,12 @@ async def build_transfer_ownership_tx(
     settings: Settings = Depends(get_app_settings),
 ) -> UnsignedTransactionEnvelope:
     return await _build(
-        client, settings, CONTRACT_FN_TRANSFER_OWNERSHIP, [scval.to_address(payload.new_owner)],
-        payload.owner_public_key, f"Propose ownership transfer to {payload.new_owner}",
+        client,
+        settings,
+        CONTRACT_FN_TRANSFER_OWNERSHIP,
+        [scval.to_address(payload.new_owner)],
+        payload.owner_public_key,
+        f"Propose ownership transfer to {payload.new_owner}",
     )
 
 
@@ -227,5 +265,10 @@ async def build_accept_ownership_tx(
     settings: Settings = Depends(get_app_settings),
 ) -> UnsignedTransactionEnvelope:
     return await _build(
-        client, settings, CONTRACT_FN_ACCEPT_OWNERSHIP, [], payload.pending_owner_public_key, "Accept ownership transfer",
+        client,
+        settings,
+        CONTRACT_FN_ACCEPT_OWNERSHIP,
+        [],
+        payload.pending_owner_public_key,
+        "Accept ownership transfer",
     )

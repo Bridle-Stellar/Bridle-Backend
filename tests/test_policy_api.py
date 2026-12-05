@@ -5,6 +5,7 @@ The main path feeds real get_policy()/get_spend_status() XDR from
 Bridle-Contract's testnet deployment through the real decoders, so this
 covers chain bytes -> JSON end to end with only the RPC call faked.
 """
+
 import asyncio
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone

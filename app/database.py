@@ -6,6 +6,7 @@ path to a postgresql+asyncpg URL is the only change needed to move to
 Postgres. Nothing elsewhere in the app should import a driver-specific
 type or construct raw SQL.
 """
+
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import DeclarativeBase
 
 from app.config import get_settings
+from app.migrations import migrate
 
 
 class Base(DeclarativeBase):
@@ -31,9 +33,12 @@ SessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False, class_=As
 
 
 async def init_db() -> None:
-    """Create tables if they don't exist. Fine for SQLite/dev; use Alembic migrations in production."""
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    """Bring the schema up to date with Alembic (see app/migrations.py),
+    unless DB_AUTO_MIGRATE=false, in which case `alembic upgrade head` is
+    the operator's deploy step."""
+    if not _settings.db_auto_migrate:
+        return
+    await migrate(engine)
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

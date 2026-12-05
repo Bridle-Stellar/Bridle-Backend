@@ -26,11 +26,14 @@ entries are obtained (a two-step prepare/submit exchange, not a single
 call) and this repo's README, "Auth model" section, for the full
 rationale carried over from the contract's README.
 """
+
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import cast
 
 from stellar_sdk import Account, Address, Asset, Keypair, TransactionBuilder, scval
 from stellar_sdk import xdr as stellar_xdr
@@ -39,6 +42,7 @@ from stellar_sdk.soroban_rpc import EventFilter, EventFilterType
 from stellar_sdk.soroban_server_async import SorobanServerAsync
 
 from app.config import Settings
+from app.metrics import TimedRpc
 
 # --- Confirmed contract function names -------------------------------------------
 CONTRACT_FN_INITIALIZE = "initialize"
@@ -90,7 +94,7 @@ class SorobanCallError(RuntimeError):
 
 
 def resolve_token_contract_id(token: str, network_passphrase: str) -> str:
-    """"native" means XLM via its well-known Stellar Asset Contract; anything
+    """ "native" means XLM via its well-known Stellar Asset Contract; anything
     else is already a SEP-41 token contract ID. Centralized here so every
     caller (relay flow, payment building, the SDK's own /relay/prepare
     request) treats "native" identically."""
@@ -172,6 +176,13 @@ class PreparedAuthorization:
 
 
 @dataclass(frozen=True)
+class PreparedX402Payment:
+    transaction_xdr: str  # unsigned TransactionEnvelope; its auth entry is unsigned too
+    entry_xdr: str  # the same unsigned entry, for the agent to verify and sign
+    valid_until_ledger: int
+
+
+@dataclass(frozen=True)
 class DecodedInvocation:
     """What a signed (or unsigned) SorobanAuthorizationEntry actually
     commits to — used to cross-check a request's plaintext fields against
@@ -208,11 +219,10 @@ class SorobanContractClient:
 
     def __init__(self, settings: Settings):
         self._settings = settings
-        self._server = SorobanServerAsync(settings.soroban_rpc_url)
+        # TimedRpc records per-method latency for /metrics; cast keeps SorobanServerAsync's types.
+        self._server = cast(SorobanServerAsync, TimedRpc(SorobanServerAsync(settings.soroban_rpc_url)))
         self._contract_id = settings.bridle_contract_id
-        self._relayer_keypair = (
-            Keypair.from_secret(settings.relayer_secret_key) if settings.relayer_secret_key else None
-        )
+        self._relayer_keypair = Keypair.from_secret(settings.relayer_secret_key) if settings.relayer_secret_key else None
 
     async def close(self) -> None:
         await self._server.close()
@@ -237,6 +247,10 @@ class SorobanContractClient:
         """Convenience read for the local pre-check, in the shape policy_service.py needs."""
         return (await self.get_policy_view()).to_state()
 
+    async def rpc_network_passphrase(self) -> str:
+        """The passphrase of the network the RPC endpoint serves (getNetwork)."""
+        return (await self._server.get_network()).passphrase
+
     async def latest_ledger(self) -> int:
         health = await self._server.get_latest_ledger()
         return health.sequence
@@ -244,7 +258,7 @@ class SorobanContractClient:
     async def fetch_new_events(self, start_ledger: int, limit: int = 100) -> list[RawContractEvent]:
         response = await self._server.get_events(
             start_ledger=start_ledger,
-            filters=[EventFilter(event_type=EventFilterType.CONTRACT, contract_ids=[self._contract_id])],
+            filters=[EventFilter(type=EventFilterType.CONTRACT, contractIds=[self._contract_id])],
             limit=limit,
         )
         return [decode_raw_event(e.ledger, e.transaction_hash, e.topic, e.value) for e in response.events]
@@ -269,14 +283,48 @@ class SorobanContractClient:
             authorizer=agent,
         )
 
-    async def prepare_transfer(
-        self, agent: str, destination: str, token_contract_id: str, amount: int
-    ) -> PreparedAuthorization:
+    async def prepare_transfer(self, agent: str, destination: str, token_contract_id: str, amount: int) -> PreparedAuthorization:
         return await self._prepare_authorization(
             contract_id=token_contract_id,
             function_name=TOKEN_FN_TRANSFER,
             parameters=[scval.to_address(agent), scval.to_address(destination), scval.to_int128(amount)],
             authorizer=agent,
+        )
+
+    async def prepare_x402_payment(self, agent: str, pay_to: str, asset: str, amount: int, max_timeout_seconds: int) -> PreparedX402Payment:
+        """The transaction an x402 Stellar "exact" payment carries: one
+        invokeHostFunction calling transfer(agent, pay_to, amount) on `asset`,
+        simulated and assembled, with the agent's authorization entry still
+        unsigned. See docs/X402_DESIGN.md.
+
+        The source account is a throwaway one, never the agent: with the agent
+        as source, simulation would return source-account credentials that
+        only an envelope signature satisfies, and the facilitator rebuilds the
+        envelope with its own source."""
+        source = Account(Keypair.random().public_key, sequence=0)
+        tx = (
+            TransactionBuilder(source, self._settings.network_passphrase, base_fee=DEFAULT_BASE_FEE)
+            .append_invoke_contract_function_op(
+                contract_id=asset,
+                function_name=TOKEN_FN_TRANSFER,
+                parameters=[scval.to_address(agent), scval.to_address(pay_to), scval.to_int128(amount)],
+            )
+            .set_timeout(max_timeout_seconds)
+            .build()
+        )
+        sim = await self._server.simulate_transaction(tx)
+        if sim.error or not sim.results:
+            raise SorobanCallError(f"x402 transfer simulation failed: {sim.error}")
+        entry_xdr = _find_unsigned_entry_for(sim.results[0].auth or [], agent)
+        if entry_xdr is None:
+            raise SorobanCallError("Simulating the x402 transfer did not request an authorization entry from the agent.")
+        assembled = await self._server.prepare_transaction(tx, sim)
+        # x402 bounds the entry's lifetime by the requirement's maxTimeoutSeconds (~5s ledgers).
+        ledgers = min(self._settings.auth_entry_validity_ledgers, max(1, math.ceil(max_timeout_seconds / 5)))
+        return PreparedX402Payment(
+            transaction_xdr=assembled.to_xdr(),
+            entry_xdr=entry_xdr,
+            valid_until_ledger=sim.latest_ledger + ledgers,
         )
 
     async def submit_check_and_record_spend(self, signed_entry_xdr: str) -> SpendAuthorization:
@@ -297,8 +345,10 @@ class SorobanContractClient:
         outcome = _parse_spend_outcome(get_result.result_meta_xdr)
         if outcome.approved:
             return SpendAuthorization(
-                authorized=True, tx_hash=tx_hash,
-                spent_today=outcome.spent_today, remaining_today=outcome.remaining_today,
+                authorized=True,
+                tx_hash=tx_hash,
+                spent_today=outcome.spent_today,
+                remaining_today=outcome.remaining_today,
             )
         return SpendAuthorization(authorized=False, tx_hash=tx_hash, reason=f"Rejected by the policy contract: {outcome.reason}")
 
@@ -330,9 +380,7 @@ class SorobanContractClient:
         source_account = await self._server.load_account(owner_public_key)
         tx = (
             TransactionBuilder(source_account, self._settings.network_passphrase, base_fee=DEFAULT_BASE_FEE)
-            .append_invoke_contract_function_op(
-                contract_id=self._contract_id, function_name=function_name, parameters=parameters
-            )
+            .append_invoke_contract_function_op(contract_id=self._contract_id, function_name=function_name, parameters=parameters)
             .set_timeout(TX_TIMEOUT_SECONDS)
             .build()
         )
@@ -346,9 +394,7 @@ class SorobanContractClient:
         source_account = Account(source.public_key, sequence=0)
         tx = (
             TransactionBuilder(source_account, self._settings.network_passphrase, base_fee=DEFAULT_BASE_FEE)
-            .append_invoke_contract_function_op(
-                contract_id=self._contract_id, function_name=function_name, parameters=parameters
-            )
+            .append_invoke_contract_function_op(contract_id=self._contract_id, function_name=function_name, parameters=parameters)
             .set_timeout(TX_TIMEOUT_SECONDS)
             .build()
         )
@@ -382,12 +428,15 @@ class SorobanContractClient:
         return PreparedAuthorization(entry_xdr=entry_xdr, valid_until_ledger=valid_until_ledger)
 
     async def _submit_signed_entry(self, signed_entry_xdr: str):
+        relayer = self._relayer_keypair
+        if relayer is None:  # submit_* check this first; repeated here so the type is narrowed
+            raise SorobanCallError("RELAYER_SECRET_KEY is not configured.")
         entry = stellar_xdr.SorobanAuthorizationEntry.from_xdr(signed_entry_xdr)
         invoked = entry.root_invocation.function.contract_fn
         contract_id = Address.from_xdr_sc_address(invoked.contract_address).address
         function_name = invoked.function_name.sc_symbol.decode()
 
-        source_account = await self._server.load_account(self._relayer_keypair.public_key)
+        source_account = await self._server.load_account(relayer.public_key)
         tx = (
             TransactionBuilder(source_account, self._settings.network_passphrase, base_fee=DEFAULT_BASE_FEE)
             .append_invoke_contract_function_op(
@@ -400,7 +449,7 @@ class SorobanContractClient:
             prepared = await self._server.prepare_transaction(tx)
         except PrepareTransactionException:
             return None
-        prepared.sign(self._relayer_keypair)
+        prepared.sign(relayer)
         send_result = await self._server.send_transaction(prepared)
         get_result = await self._server.poll_transaction(send_result.hash)
         return send_result.hash, get_result

@@ -6,6 +6,7 @@ of truth — the Soroban contract remains authoritative for policy and spend
 state. Rows here exist so the dashboard has something fast and query-able
 to read.
 """
+
 import enum
 import uuid
 from datetime import datetime, timezone

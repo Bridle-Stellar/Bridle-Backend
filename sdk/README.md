@@ -11,12 +11,17 @@ From the repo root (editable, for local development against this backend):
 pip install -e sdk/
 ```
 
+Requires Python 3.10+ and `stellar-sdk` 15.0.0+ (the first release that
+decodes the `SOROBAN_CREDENTIALS_ADDRESS_V2` authorization entries the relay
+returns). CI tests the SDK on its own, without the server's dependencies, on
+Python 3.10 through 3.13. Not yet published to PyPI.
+
 ## Usage
 
 ```python
 from bridle_sdk import BridleClient, BridleRejected
 
-client = BridleClient(relay_url="https://your-bridle-instance", agent_secret_key="S...")
+client = BridleClient(relay_url="https://your-bridle-instance", agent_secret_key="S...", api_key="brdl_...")
 
 try:
     result = client.pay(destination="GDESTINATION...", amount="1000000", token="native")
@@ -43,7 +48,7 @@ policy check to a different contract:
 client = BridleClient(
     relay_url="https://your-bridle-instance",
     agent_secret_key="S...",
-    contract_id="C...",                                  # your Bridle Contract instance
+    contract_id="C...",  # your Bridle Contract instance
     network_passphrase="Test SDF Network ; September 2015",
 )
 ```
@@ -56,6 +61,106 @@ authorization entries locally with this key before sending anything to
 the relay; the key itself is never transmitted. See the backend README's
 "Auth model" section if you want the full why.
 
-That's the whole surface for v1: point your existing payment call at
-`BridleClient.pay()` instead of calling the destination directly, and
-handle `BridleRejected` the way you'd handle any other payment decline.
+Point your existing payment call at `BridleClient.pay()` instead of
+calling the destination directly, and handle `BridleRejected` the way
+you'd handle any other payment decline.
+
+## Paying x402 APIs
+
+`client.fetch(url)` (or `await client.fetch_async(url)`) calls an API. If
+the API answers HTTP 402 with x402 v2 payment requirements for Stellar,
+the payment goes through Bridle's on-chain check first and is signed only
+if the contract approves it:
+
+```python
+from bridle_sdk import BridleRejected, X402PaymentFailed
+
+try:
+    result = client.fetch("https://api.example.com/data", max_amount=100000)
+except BridleRejected as e:  # the policy said no; nothing was signed
+    print(e.reason)
+except X402PaymentFailed as e:  # paid, but the API refused; the spend stays recorded
+    print(e.settlement)
+print(result.response.status_code, result.payment)
+```
+
+The API key goes only to the relay, never to the paid API. Bridle gates
+and records x402 payments but does not settle them, so it cannot stop
+other code holding the agent's key from paying directly. The backend's
+`docs/X402_DESIGN.md` covers the protocol sources and trust model.
+
+## LangChain and CrewAI
+
+```python
+from bridle_sdk.integrations.langchain import bridle_tools  # pip install "bridle-sdk[langchain]"
+from bridle_sdk.integrations.crewai import bridle_tools  # pip install "bridle-sdk[crewai]"
+
+tools = bridle_tools(client)  # policy tools + pay + fetch_paid_url
+tools = bridle_tools(client, payments=False)  # read-only
+```
+
+The same tools as the MCP server below, as LangChain `StructuredTool`s or
+CrewAI `BaseTool`s. A Bridle rejection reaches the model as the tool's
+output. The CrewAI tools never raise, because CrewAI calls a tool again
+when it raises, and a retried payment could pay twice. The backend repo's
+`examples/agent_frameworks` has a runnable agent for each.
+
+## MCP server
+
+`bridle-sdk[mcp]` adds `bridle-mcp`, a [Model Context Protocol](https://modelcontextprotocol.io)
+server (stdio) built on the official MCP Python SDK 2.x. It gives an AI
+agent these tools:
+
+| Tool | What it does | Registered |
+|---|---|---|
+| `get_policy` | On-chain policy: allowlist, caps, kill switch, today's spend | always |
+| `get_spend_summary` | Spent, cap and remaining for today | always |
+| `list_transactions` | Recent payment attempts and rejection reasons | always |
+| `pay` | `BridleClient.pay_async()` | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
+| `fetch_paid_url` | `BridleClient.fetch_async()` (GET, pays x402 up to a required `max_amount`) | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
+
+```bash
+pip install "bridle-sdk[mcp]"
+```
+
+`bridle-mcp` runs as its own process, so give it its own environment if your
+agent uses CrewAI: crewai 1.15 requires `mcp<2`, and `bridle-mcp` is built
+on `mcp` 2.x, so `bridle-sdk[mcp]` and `bridle-sdk[crewai]` cannot be
+installed together.
+
+Configuration is read from the environment only, so the agent's secret key
+and the API key never pass through the model or appear as tool arguments:
+
+| Variable | |
+|---|---|
+| `BRIDLE_RELAY_URL` | Required |
+| `BRIDLE_API_KEY` | The relay API key |
+| `BRIDLE_MCP_ENABLE_PAYMENTS` | `true` to register `pay` and `fetch_paid_url`. Off by default. |
+| `BRIDLE_AGENT_SECRET_KEY`, `BRIDLE_CONTRACT_ID`, `BRIDLE_NETWORK_PASSPHRASE` | Required when payments are on. The contract and network are pinned, as recommended above. |
+
+Claude Code:
+
+```bash
+claude mcp add bridle -e BRIDLE_RELAY_URL=https://your-bridle-instance -e BRIDLE_API_KEY=brdl_... -- bridle-mcp
+```
+
+Claude Desktop (`claude_desktop_config.json`; use the absolute path of
+`bridle-mcp` in your environment):
+
+```json
+{
+  "mcpServers": {
+    "bridle": {
+      "command": "/absolute/path/to/bridle-mcp",
+      "env": {"BRIDLE_RELAY_URL": "https://your-bridle-instance", "BRIDLE_API_KEY": "brdl_..."}
+    }
+  }
+}
+```
+
+What protects the money is the Bridle contract, not the MCP host: every
+payment goes through the same on-chain check and verify-before-signing as
+`pay()`. The payment tools carry MCP annotations (`destructive_hint`,
+`read_only_hint=False`), but the MCP spec calls annotations hints, so do
+not rely on a host to ask before calling them. A rejection comes back as a
+tool error with the contract's reason.

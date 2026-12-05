@@ -2,6 +2,7 @@
 Tests for the transaction log API: filtering, pagination, and the
 aggregate summary/stats calculations.
 """
+
 from datetime import datetime, timedelta, timezone
 
 import pytest

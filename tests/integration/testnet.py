@@ -3,6 +3,7 @@ Helpers for the opt-in testnet integration test: fund throwaway accounts
 with Friendbot, deploy a fresh Bridle Contract instance from its wasm, and
 submit owner-signed transactions. Nothing here is used by the unit tests.
 """
+
 from __future__ import annotations
 
 import hashlib

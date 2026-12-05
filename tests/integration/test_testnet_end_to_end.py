@@ -11,6 +11,7 @@ this backend over real HTTP with a real SorobanContractClient, and drives it
 with the real SDK. Nothing is faked; no secrets are needed or kept. See
 docs/INTEGRATION_TESTING.md.
 """
+
 from __future__ import annotations
 
 import os
@@ -26,6 +27,7 @@ from app.config import Settings
 from app.database import Base, get_db
 from app.deps import get_app_settings
 from app.main import app
+from app.security import API_KEY_HEADER, RateLimiters, hash_api_key
 from app.services.policy_cache import PolicyStateCache
 from app.services.soroban_client import SorobanContractClient
 from bridle_sdk import BridleClient, BridleRejected
@@ -51,6 +53,9 @@ def rpc():
     server.close()
 
 
+API_KEY = "integration-" + os.urandom(16).hex()
+
+
 @pytest.fixture(scope="module")
 def deployment(rpc):
     wasm = Path(os.environ["BRIDLE_CONTRACT_WASM"]).read_bytes()
@@ -72,6 +77,7 @@ def backend(deployment):
         relayer_secret_key=deployment.relayer.secret,
         sync_worker_enabled=False,
         request_timeout_seconds=30,
+        bridle_api_keys=hash_api_key(API_KEY),
     )
     port = testnet.free_port()
     holder = {}
@@ -91,6 +97,7 @@ def backend(deployment):
         client = SorobanContractClient(settings)
         app.state.soroban_client = client
         app.state.policy_cache = PolicyStateCache(client, settings.policy_cache_ttl_seconds)
+        app.state.rate_limiters = RateLimiters(settings)
 
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, lifespan="off", log_level="warning"))
         holder["server"] = server
@@ -111,7 +118,7 @@ def backend(deployment):
 
 @pytest.fixture(scope="module")
 def http(backend):
-    with httpx.Client(base_url=backend, timeout=60) as client:
+    with httpx.Client(base_url=backend, timeout=60, headers={API_KEY_HEADER: API_KEY}) as client:
         yield client
 
 
@@ -121,6 +128,7 @@ def agent_client(backend, deployment):
         relay_url=backend,
         agent_secret_key=deployment.agent.secret,
         timeout=60,
+        api_key=API_KEY,
         contract_id=deployment.contract_id,
         network_passphrase=NETWORK_PASSPHRASE,
     )

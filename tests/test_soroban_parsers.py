@@ -4,6 +4,7 @@ values read back from Bridle-Contract's testnet deployment
 (tests/fixtures/testnet_interface.py), plus the malformed shapes they must
 refuse rather than paper over with defaults.
 """
+
 import pytest
 from stellar_sdk import Address, scval
 from stellar_sdk import xdr as stellar_xdr

@@ -28,6 +28,7 @@ requested token, and the matching `check_and_record_spend`, with no nested
 authorizations. Pass `contract_id` (and ideally `network_passphrase`) to also
 pin which Bridle Contract instance and network the entries are for.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -37,7 +38,9 @@ from stellar_sdk import Address, Asset, Keypair, scval
 from stellar_sdk import xdr as stellar_xdr
 from stellar_sdk.auth import authorize_entry
 
-from bridle_sdk.exceptions import BridleRejected, BridleUpstreamError, BridleVerificationError
+from bridle_sdk import x402
+from bridle_sdk.exceptions import BridleAuthError, BridleRateLimited, BridleRejected, BridleUpstreamError, BridleVerificationError
+from bridle_sdk.x402 import FetchResult
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
 
@@ -64,6 +67,7 @@ class BridleClient:
         *,
         contract_id: str | None = None,
         network_passphrase: str | None = None,
+        api_key: str | None = None,
     ):
         """
         Args:
@@ -83,36 +87,63 @@ class BridleClient:
                 verified either way).
             network_passphrase: If set, a /relay/prepare response for any
                 other network is refused before signing.
+            api_key: The key the relay's operator issued for this client,
+                sent as the X-API-Key header. Required unless the relay
+                runs with authentication disabled (development only).
         """
         self._base_url = relay_url.rstrip("/")
         self._agent = Keypair.from_secret(agent_secret_key)
         self._timeout = timeout
         self._contract_id = contract_id
         self._network_passphrase = network_passphrase
+        self._headers = {API_KEY_HEADER: api_key} if api_key else {}
+        self._api_key = api_key
+
+    @property
+    def relay_url(self) -> str:
+        return self._base_url
+
+    @property
+    def api_key(self) -> str | None:
+        return self._api_key
 
     def pay(self, destination: str, amount: str | int, token: str = "native", resource: str | None = None) -> PaymentResult:
         """Synchronous payment attempt. Raises BridleRejected on policy denial."""
-        with httpx.Client(timeout=self._timeout) as http:
-            prepared = self._handle_prepare(http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource)))
+        with httpx.Client(timeout=self._timeout, headers=self._headers) as http:
+            prepared = self._handle_prepare(
+                http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource))
+            )
             submit_body = self._sign(prepared, destination, amount, token, resource)
             return self._handle_submit(http.post(f"{self._base_url}/relay/submit", json=submit_body))
 
     async def pay_async(self, destination: str, amount: str | int, token: str = "native", resource: str | None = None) -> PaymentResult:
         """Async payment attempt, for agent frameworks already running an event loop."""
-        async with httpx.AsyncClient(timeout=self._timeout) as http:
-            prepared = self._handle_prepare(await http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource)))
+        async with httpx.AsyncClient(timeout=self._timeout, headers=self._headers) as http:
+            prepared = self._handle_prepare(
+                await http.post(f"{self._base_url}/relay/prepare", json=self._prepare_body(destination, amount, token, resource))
+            )
             submit_body = self._sign(prepared, destination, amount, token, resource)
             return self._handle_submit(await http.post(f"{self._base_url}/relay/submit", json=submit_body))
 
     # -- internals ------------------------------------------------------------------
 
     def _prepare_body(self, destination: str, amount: str | int, token: str, resource: str | None) -> dict:
-        return {"agent_public_key": self._agent.public_key, "destination": destination, "amount": str(amount), "token": token, "resource": resource}
+        return {
+            "agent_public_key": self._agent.public_key,
+            "destination": destination,
+            "amount": str(amount),
+            "token": token,
+            "resource": resource,
+        }
 
     def _sign(self, prepared: dict, destination: str, amount: str | int, token: str, resource: str | None) -> dict:
         self._verify_prepared(prepared, destination, amount, token)
-        signed_spend = authorize_entry(prepared["spend_auth_entry_xdr"], self._agent, prepared["spend_valid_until_ledger"], prepared["network_passphrase"])
-        signed_transfer = authorize_entry(prepared["transfer_auth_entry_xdr"], self._agent, prepared["transfer_valid_until_ledger"], prepared["network_passphrase"])
+        signed_spend = authorize_entry(
+            prepared["spend_auth_entry_xdr"], self._agent, prepared["spend_valid_until_ledger"], prepared["network_passphrase"]
+        )
+        signed_transfer = authorize_entry(
+            prepared["transfer_auth_entry_xdr"], self._agent, prepared["transfer_valid_until_ledger"], prepared["network_passphrase"]
+        )
         return {
             "agent_public_key": self._agent.public_key,
             "destination": destination,
@@ -133,20 +164,162 @@ class BridleClient:
         value = int(amount)
         token_contract_id = Asset.native().contract_id(passphrase) if token == "native" else token
 
-        spend = _decode_entry(prepared["spend_auth_entry_xdr"])
-        expected_spend = (CHECK_AND_RECORD_SPEND, [agent, destination, token_contract_id, value], agent)
-        if (spend.function_name, spend.args, spend.authorizer) != expected_spend:
-            raise BridleVerificationError(f"Spend entry does not match the requested payment: {spend}")
-        if self._contract_id is not None and spend.contract_id != self._contract_id:
-            raise BridleVerificationError(f"Spend entry is for contract {spend.contract_id}, expected {self._contract_id}.")
+        self._verify_spend_entry(prepared["spend_auth_entry_xdr"], destination, token_contract_id, value)
 
         transfer = _decode_entry(prepared["transfer_auth_entry_xdr"])
         expected_transfer = (token_contract_id, TRANSFER, [agent, destination, value], agent)
         if (transfer.contract_id, transfer.function_name, transfer.args, transfer.authorizer) != expected_transfer:
             raise BridleVerificationError(f"Transfer entry does not match the requested payment: {transfer}")
 
+    def _verify_spend_entry(self, entry_xdr: str, destination: str, token_contract_id: str, value: int) -> None:
+        agent = self._agent.public_key
+        spend = _decode_entry(entry_xdr)
+        expected_spend = (CHECK_AND_RECORD_SPEND, [agent, destination, token_contract_id, value], agent)
+        if (spend.function_name, spend.args, spend.authorizer) != expected_spend:
+            raise BridleVerificationError(f"Spend entry does not match the requested payment: {spend}")
+        if self._contract_id is not None and spend.contract_id != self._contract_id:
+            raise BridleVerificationError(f"Spend entry is for contract {spend.contract_id}, expected {self._contract_id}.")
+
+    # -- x402 ------------------------------------------------------------------------
+    # See docs/X402_DESIGN.md (backend repo) for the protocol sources and trust model.
+
+    def fetch(
+        self,
+        url: str,
+        method: str = "GET",
+        *,
+        headers: dict[str, str] | None = None,
+        content: bytes | str | None = None,
+        json: object = None,
+        max_amount: int | None = None,
+    ) -> FetchResult:
+        """HTTP request that pays an x402 (HTTP 402) demand through Bridle.
+
+        On a 402: parse the x402 v2 requirements, have Bridle pre-check the
+        payment and then check and record it on-chain, and only if the
+        contract approves, sign the x402 payment and retry once. A Bridle
+        rejection raises BridleRejected and nothing is paid. `max_amount`
+        (smallest units) refuses larger demands before asking Bridle.
+
+        Requires `network_passphrase` on the client. The Bridle API key is
+        only ever sent to the relay, never to `url`."""
+        network = self._x402_network()
+        with httpx.Client(timeout=self._timeout) as api, httpx.Client(timeout=self._timeout, headers=self._headers) as relay:
+            first = api.request(method, url, headers=headers, content=content, json=json)
+            if first.status_code != 402:
+                return FetchResult(response=first)
+            required, requirement = self._x402_requirement(first, network, max_amount)
+            prepared = self._handle_x402(relay.post(f"{self._base_url}/relay/x402/prepare", json=self._x402_prepare_body(requirement, url)))
+            body = self._x402_authorize_body(prepared, requirement, url)
+            approval = self._handle_x402(relay.post(f"{self._base_url}/relay/x402/authorize", json=body))
+            payment_header = self._x402_payment_header(required, requirement, prepared)
+            paid = api.request(
+                method, url, headers={**(headers or {}), x402.HEADER_PAYMENT_SIGNATURE: payment_header}, content=content, json=json
+            )
+            return self._x402_result(paid, requirement, approval)
+
+    async def fetch_async(
+        self,
+        url: str,
+        method: str = "GET",
+        *,
+        headers: dict[str, str] | None = None,
+        content: bytes | str | None = None,
+        json: object = None,
+        max_amount: int | None = None,
+    ) -> FetchResult:
+        """Async variant of fetch()."""
+        network = self._x402_network()
+        async with (
+            httpx.AsyncClient(timeout=self._timeout) as api,
+            httpx.AsyncClient(timeout=self._timeout, headers=self._headers) as relay,
+        ):
+            first = await api.request(method, url, headers=headers, content=content, json=json)
+            if first.status_code != 402:
+                return FetchResult(response=first)
+            required, requirement = self._x402_requirement(first, network, max_amount)
+            prepared = self._handle_x402(
+                await relay.post(f"{self._base_url}/relay/x402/prepare", json=self._x402_prepare_body(requirement, url))
+            )
+            body = self._x402_authorize_body(prepared, requirement, url)
+            approval = self._handle_x402(await relay.post(f"{self._base_url}/relay/x402/authorize", json=body))
+            payment_header = self._x402_payment_header(required, requirement, prepared)
+            paid = await api.request(
+                method, url, headers={**(headers or {}), x402.HEADER_PAYMENT_SIGNATURE: payment_header}, content=content, json=json
+            )
+            return self._x402_result(paid, requirement, approval)
+
+    def _x402_network(self) -> str:
+        if self._network_passphrase is None:
+            raise x402.X402Error("fetch() needs BridleClient(network_passphrase=...) to know which x402 network to pay on.")
+        return x402.network_for(self._network_passphrase)
+
+    @staticmethod
+    def _x402_requirement(response: httpx.Response, network: str, max_amount: int | None) -> tuple[dict, dict]:
+        required = x402.parse_payment_required(response.headers)
+        return required, x402.select_requirement(required, network, max_amount)
+
+    def _x402_prepare_body(self, requirement: dict, url: str) -> dict:
+        return {
+            "agent_public_key": self._agent.public_key,
+            "pay_to": requirement["payTo"],
+            "amount": str(requirement["amount"]),
+            "asset": requirement["asset"],
+            "max_timeout_seconds": int(requirement["maxTimeoutSeconds"]),
+            "resource": url,
+        }
+
+    def _x402_authorize_body(self, prepared: dict, requirement: dict, url: str) -> dict:
+        """Verify and sign only the check_and_record_spend entry."""
+        if self._network_passphrase is not None and prepared["network_passphrase"] != self._network_passphrase:
+            raise BridleVerificationError(
+                f"Relay prepared entries for network {prepared['network_passphrase']!r}, expected {self._network_passphrase!r}."
+            )
+        self._verify_spend_entry(prepared["spend_auth_entry_xdr"], requirement["payTo"], requirement["asset"], int(requirement["amount"]))
+        signed = authorize_entry(
+            prepared["spend_auth_entry_xdr"], self._agent, prepared["spend_valid_until_ledger"], prepared["network_passphrase"]
+        )
+        return {**self._x402_prepare_body(requirement, url), "spend_auth_entry_xdr": signed.to_xdr()}
+
+    def _x402_payment_header(self, required: dict, requirement: dict, prepared: dict) -> str:
+        """Runs only after Bridle approved: verify and sign the x402 transfer."""
+        transaction_xdr = x402.sign_payment_transaction(prepared, requirement, self._agent)
+        return x402.b64_json_encode(x402.build_payment_payload(required, requirement, transaction_xdr))
+
+    @staticmethod
+    def _handle_x402(response: httpx.Response) -> dict:
+        _raise_for_access(response)
+        if response.status_code == 403:
+            BridleClient._raise_rejection(response)
+        if response.status_code >= 400:
+            raise BridleUpstreamError(f"Bridle relay returned {response.status_code} from {response.request.url.path}: {response.text}")
+        return response.json()
+
+    @staticmethod
+    def _x402_result(paid: httpx.Response, requirement: dict, approval: dict) -> FetchResult:
+        settlement = x402.parse_settlement(paid.headers)
+        transaction_id = approval["transaction_id"]
+        if paid.status_code == 402 or (settlement is not None and settlement.get("success") is False):
+            reason = (settlement or {}).get("errorReason") or f"HTTP {paid.status_code}"
+            raise x402.X402PaymentFailed(
+                f"Paid API did not accept the payment ({reason}). The spend is recorded on-chain as Bridle transaction {transaction_id}.",
+                paid.status_code,
+                settlement,
+                transaction_id,
+            )
+        payment = x402.X402Payment(
+            requirement=requirement,
+            transaction_id=transaction_id,
+            contract_tx_hash=approval.get("contract_tx_hash"),
+            settlement=settlement,
+            spent_today=approval.get("spent_today"),
+            remaining_today=approval.get("remaining_today"),
+        )
+        return FetchResult(response=paid, payment=payment)
+
     @staticmethod
     def _handle_prepare(response: httpx.Response) -> dict:
+        _raise_for_access(response)
         if response.status_code == 403:
             BridleClient._raise_rejection(response)
         if response.status_code >= 400:
@@ -155,6 +328,7 @@ class BridleClient:
 
     @staticmethod
     def _handle_submit(response: httpx.Response) -> PaymentResult:
+        _raise_for_access(response)
         if response.status_code == 403:
             BridleClient._raise_rejection(response)
         if response.status_code >= 400:
@@ -183,6 +357,21 @@ class BridleClient:
             transaction_id=body.get("transaction_id"),
         )
 
+
+def _raise_for_access(response: httpx.Response) -> None:
+    """Map the relay's 401 and 429 to specific exceptions. Neither means a
+    payment was attempted: nothing was signed or submitted."""
+    if response.status_code == 401:
+        raise BridleAuthError(f"Bridle relay refused the API key ({response.request.url.path}). Pass api_key= to BridleClient.")
+    if response.status_code == 429:
+        try:
+            retry_after: float | None = float(response.headers.get("Retry-After", ""))
+        except ValueError:
+            retry_after = None
+        raise BridleRateLimited(retry_after)
+
+
+API_KEY_HEADER = "X-API-Key"
 CHECK_AND_RECORD_SPEND = "check_and_record_spend"
 TRANSFER = "transfer"
 

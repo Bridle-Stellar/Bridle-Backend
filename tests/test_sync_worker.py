@@ -3,6 +3,7 @@ Sync worker ingestion, fed with real spend events from Bridle-Contract's
 testnet deployment (tests/fixtures/testnet_interface.py) decoded through
 the same path fetch_new_events uses.
 """
+
 from sqlalchemy import select
 
 from app.models import ContractEvent, PaymentStatus, RejectionReason, Transaction

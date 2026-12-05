@@ -1,0 +1,168 @@
+"""
+/relay/x402/prepare and /relay/x402/authorize (app/routers/x402.py), and
+BridleClient.fetch() end to end through the real app with a mocked paid API.
+"""
+
+import base64
+import json
+
+import httpx
+import pytest
+from stellar_sdk import Keypair
+from stellar_sdk.strkey import StrKey
+
+from app.main import app
+from app.models import PaymentStatus, Transaction
+from app.routers.x402 import X402_DETAIL
+from bridle_sdk import BridleClient, BridleRejected
+from tests.conftest import ALLOWLISTED_DESTINATION, OTHER_DESTINATION, TEST_API_KEY, TEST_CONTRACT_ID, TEST_NETWORK_PASSPHRASE, sign_entry
+
+AGENT = Keypair.random()
+ASSET = StrKey.encode_contract(b"\x09" * 32)
+
+
+def _body(pay_to=ALLOWLISTED_DESTINATION, amount="1000", asset=ASSET) -> dict:
+    return {"agent_public_key": AGENT.public_key, "pay_to": pay_to, "amount": amount, "asset": asset, "max_timeout_seconds": 60}
+
+
+async def _rows(session_factory) -> list[Transaction]:
+    from sqlalchemy import select
+
+    async with session_factory() as s:
+        return list((await s.execute(select(Transaction))).scalars())
+
+
+async def test_prepare_returns_spend_entry_and_payment_transaction(client):
+    response = await client.post("/relay/x402/prepare", json=_body())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["network_passphrase"] == TEST_NETWORK_PASSPHRASE
+    assert {"spend_auth_entry_xdr", "payment_transaction_xdr", "payment_auth_entry_xdr", "payment_valid_until_ledger"} <= set(body)
+
+
+async def test_prepare_rejects_off_allowlist_and_logs_it(client, session_factory):
+    response = await client.post("/relay/x402/prepare", json=_body(pay_to=OTHER_DESTINATION))
+    assert response.status_code == 403
+    assert response.json()["detail"]["rejection"]["reason"] == "destination_not_allowlisted"
+    (row,) = await _rows(session_factory)
+    assert row.status == PaymentStatus.REJECTED
+
+
+async def test_asset_must_be_a_contract(client):
+    response = await client.post("/relay/x402/prepare", json=_body(asset=Keypair.random().public_key))
+    assert response.status_code == 400
+
+
+async def test_x402_routes_require_an_api_key(client):
+    assert (await client.post("/relay/x402/prepare", json=_body(), headers={"X-API-Key": ""})).status_code == 401
+    assert (await client.post("/relay/x402/authorize", json={}, headers={"X-API-Key": ""})).status_code == 401
+
+
+async def test_authorize_records_the_spend_without_moving_funds(client, fake_client, session_factory):
+    prepared = (await client.post("/relay/x402/prepare", json=_body())).json()
+    response = await client.post(
+        "/relay/x402/authorize", json={**_body(), "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT)}
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "approved"
+    assert len(fake_client.spend_calls) == 1
+    assert fake_client.transfer_calls == []  # the facilitator settles x402 payments, not this relay
+    (row,) = await _rows(session_factory)
+    assert row.status == PaymentStatus.APPROVED and row.detail == X402_DETAIL and row.payment_tx_hash is None
+
+
+async def test_authorize_reports_a_chain_rejection(client, fake_client):
+    fake_client.authorize = False
+    fake_client.authorization_reason = "DailyCapExceeded"
+    prepared = (await client.post("/relay/x402/prepare", json=_body())).json()
+    response = await client.post(
+        "/relay/x402/authorize", json={**_body(), "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT)}
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"]["rejection"]["reason"] == "chain_authorization_denied"
+
+
+async def test_authorize_refuses_an_entry_for_a_different_payment(client, fake_client):
+    prepared = (await client.post("/relay/x402/prepare", json=_body(amount="1000"))).json()
+    response = await client.post(
+        "/relay/x402/authorize", json={**_body(amount="5"), "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT)}
+    )
+    assert response.status_code == 400
+    assert fake_client.spend_calls == []
+
+
+# -- end to end: SDK -> real app (relay) + mocked paid API ---------------------------------------
+
+
+class _Router(httpx.AsyncBaseTransport):
+    """Relay host goes to the real app; the paid API is a small x402 server mock."""
+
+    def __init__(self, paid_handler):
+        self.relay = httpx.ASGITransport(app=app)
+        self.paid = httpx.MockTransport(paid_handler)
+        self.paid_requests: list[httpx.Request] = []
+
+    async def handle_async_request(self, request):
+        if request.url.host == "test":
+            return await self.relay.handle_async_request(request)
+        self.paid_requests.append(request)
+        return await self.paid.handle_async_request(request)
+
+
+def _paid_api(pay_to: str):
+    requirement = {
+        "scheme": "exact",
+        "network": "stellar:testnet",
+        "amount": "1000",
+        "asset": ASSET,
+        "payTo": pay_to,
+        "maxTimeoutSeconds": 60,
+        "extra": {"areFeesSponsored": True},
+    }
+    required = {"x402Version": 2, "resource": {"url": "https://paid.example/x"}, "accepts": [requirement]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "PAYMENT-SIGNATURE" in request.headers:
+            settled = {"success": True, "transaction": "ef" * 32, "network": "stellar:testnet", "payer": AGENT.public_key}
+            return httpx.Response(
+                200, json={"ok": True}, headers={"PAYMENT-RESPONSE": base64.b64encode(json.dumps(settled).encode()).decode()}
+            )
+        return httpx.Response(402, headers={"PAYMENT-REQUIRED": base64.b64encode(json.dumps(required).encode()).decode()})
+
+    return handler
+
+
+@pytest.fixture
+def routed(monkeypatch):
+    def install(pay_to):
+        router = _Router(_paid_api(pay_to))
+        real = httpx.AsyncClient
+        monkeypatch.setattr("bridle_sdk.client.httpx.AsyncClient", lambda **kw: real(transport=router, **kw))
+        return router
+
+    return install
+
+
+def _sdk() -> BridleClient:
+    return BridleClient(
+        relay_url="http://test", agent_secret_key=AGENT.secret, api_key=TEST_API_KEY,
+        contract_id=TEST_CONTRACT_ID, network_passphrase=TEST_NETWORK_PASSPHRASE,
+    )  # fmt: skip
+
+
+async def test_fetch_end_to_end_approved(client, fake_client, routed):
+    router = routed(ALLOWLISTED_DESTINATION)
+    result = await _sdk().fetch_async("https://paid.example/x")
+    assert result.response.json() == {"ok": True}
+    assert result.payment.settlement["success"] is True
+    assert len(fake_client.spend_calls) == 1
+    assert [("PAYMENT-SIGNATURE" in r.headers) for r in router.paid_requests] == [False, True]
+
+
+async def test_fetch_end_to_end_rejected_never_pays(client, fake_client, routed):
+    router = routed(OTHER_DESTINATION)  # not on the allowlist
+    with pytest.raises(BridleRejected) as info:
+        await _sdk().fetch_async("https://paid.example/x")
+    assert info.value.reason == "destination_not_allowlisted"
+    assert fake_client.spend_calls == []
+    assert len(router.paid_requests) == 1

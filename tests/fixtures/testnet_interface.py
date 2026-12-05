@@ -19,6 +19,7 @@ by hand:
 Testnet is reset periodically, so these stay checked in rather than being
 re-fetched by tests.
 """
+
 from pathlib import Path
 
 _HERE = Path(__file__).parent

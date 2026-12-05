@@ -9,8 +9,8 @@ repo sits between an AI agent's payment client and the destination
 service, checks every payment attempt against on-chain policy (allowlist,
 caps, kill switch) held by a separate Soroban contract ("Bridle
 Contract"), and only forwards approved payments. It also ships a minimal
-client SDK (`sdk/`) so wrapping an agent's existing payment calls is close
-to a one-line change.
+client SDK (`sdk/`): an agent calls `BridleClient.pay()` (or `fetch()`
+for x402 APIs) instead of paying directly.
 
 **This backend contains no policy logic of its own.** The Soroban
 contract is the sole source of truth; its `check_and_record_spend` call is
@@ -93,19 +93,18 @@ Agent's client (via bridle_sdk)                    Bridle Backend
         │                                                  │  every attempt logged either way
 ```
 
-This is deliberately **not** the literal x402 "402 challenge, resend with
-an X-PAYMENT header" handshake — Stellar's Soroban authorization framework
-already provides the primitive x402 emulates for other chains (a
-recipient-agnostic, argument-bound signed credential), so this backend
-uses that directly instead of layering x402's header conventions on top
-of it. The two-call shape (declare → get back something to sign → sign →
-resubmit) is the same idea in spirit.
+This flow is not x402: the agent pays a destination address, and the
+relay submits both calls. To pay an API that speaks x402 (HTTP 402 with a
+`PAYMENT-REQUIRED` header), use `BridleClient.fetch()` instead; see
+"Paying x402 APIs" below.
 
 ## Architecture
 
 ```
-Agent's client (bridle_sdk)
+Agent's client (bridle_sdk; also as MCP, LangChain and CrewAI tools)
         │  /relay/prepare, /relay/submit
+        │  (x402 APIs: /relay/x402/prepare, /relay/x402/authorize; steps 1-2
+        │   only, the API's facilitator settles the transfer, see docs/X402_DESIGN.md)
         ▼
 ┌─────────────────────────── Bridle Backend ────────────────────────────┐
 │  1. Local pre-check (app/services/policy_service.py)                  │
@@ -131,29 +130,69 @@ Bridle Frontend (dashboard) ── reads only ──▶ /transactions/*, GET /po
 
 - Python 3.11+, FastAPI, fully async (this sits in a payment hot path)
 - `stellar-sdk` for all Soroban RPC / transaction / authorization-entry work
-- SQLite by default via SQLAlchemy's async engine (`aiosqlite`) — swapping
-  to Postgres is a `DATABASE_URL` change, nothing else (see `app/database.py`)
+- SQLite via SQLAlchemy's async engine (`aiosqlite`), schema managed by
+  Alembic. Postgres is untested: its driver is not a dependency and the
+  migrations only run against SQLite in CI (see docs/DEPLOYMENT.md)
 
 ## Setup
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate   # or .venv\Scripts\activate on Windows
-pip install -r requirements.txt
-pip install -e sdk/          # optional, for local SDK development
+pip install --require-hashes -r requirements.lock
+pip install --no-deps -e sdk/  # optional, for local SDK development
 
 cp .env.example .env
 # edit .env: at minimum set BRIDLE_CONTRACT_ID and RELAYER_SECRET_KEY
+python -m app.security new-key   # prints a key for clients and its digest for BRIDLE_API_KEYS
 
 uvicorn app.main:app --reload
 ```
 
 Then open http://127.0.0.1:8000/docs for interactive OpenAPI docs.
 
-The database schema is created automatically on startup
-(`app/database.py:init_db`) — fine for SQLite/dev. For Postgres in
-production, switch to Alembic migrations instead of relying on
-`create_all`.
+Or with Docker: `docker compose up --build` (local) or see
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production image, reverse
+proxy settings, Prometheus metrics at `GET /metrics`, and SQLite backups.
+
+The database schema is managed by Alembic migrations (`migrations/`),
+which the app applies at startup. See "Database migrations" below.
+
+## Database migrations
+
+At startup the app runs every pending migration (`app/migrations.py`), so
+a fresh SQLite file or Postgres database needs no setup step. To run them
+yourself as part of a deploy instead, which is what you want once several
+app processes share one database, set `DB_AUTO_MIGRATE=false` and run:
+
+```bash
+alembic upgrade head      # uses DATABASE_URL
+alembic current           # shows the database's revision
+```
+
+**Upgrading a v0.1 database.** v0.1 created its tables with
+`create_all` and has no migration history. Revision `0001` is exactly that
+schema (`tests/test_migrations.py` checks it against a snapshot of a real
+v0.1 database in `tests/fixtures/v0_1_schema.sql`). On first start, the app
+sees v0.1's tables without an `alembic_version` table, stamps the database
+at `0001` without touching your rows, and then applies anything newer. To
+do the same by hand with `DB_AUTO_MIGRATE=false`:
+
+```bash
+cp bridle.db bridle.db.bak   # back up first
+alembic stamp 0001
+alembic upgrade head
+```
+
+**Changing a model.** Edit `app/models.py`, then generate and review a
+revision:
+
+```bash
+alembic revision --autogenerate -m "describe the change"
+```
+
+CI runs `alembic upgrade head && alembic check`, which fails if a model
+change has no matching revision.
 
 ## Configuration
 
@@ -167,9 +206,59 @@ Notable ones:
 | `RELAYER_SECRET_KEY` | This backend's fee-paying signing key — see "Auth model" |
 | `SOROBAN_RPC_URL` / `NETWORK_PASSPHRASE` | Must point at the same network |
 | `DATABASE_URL` | SQLite by default; any SQLAlchemy async URL works |
+| `DB_AUTO_MIGRATE` | Apply Alembic migrations at startup (default `true`) |
 | `AUTH_ENTRY_VALIDITY_LEDGERS` | How long a prepared authorization entry stays valid for the agent to sign and return (~5 min default) |
 | `SYNC_POLL_INTERVAL_SECONDS` | How often the sync worker polls for new chain events |
 | `POLICY_CACHE_TTL_SECONDS` | How long a policy snapshot is reused before re-reading the chain for the local pre-check |
+| `BRIDLE_API_KEYS` | Comma-separated SHA-256 digests of accepted API keys (see "Authentication and rate limits") |
+| `BRIDLE_ENV` | `development` (default), `test` or `production`; production refuses `BRIDLE_AUTH_DISABLED` |
+| `BRIDLE_AUTH_DISABLED` | Development only: skip API key checks (logged as a warning) |
+| `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` / `RATE_LIMIT_WINDOW_SECONDS` | Request limits (defaults 120 per IP and 60 per key, per 60s) |
+| `LOG_FORMAT` / `LOG_LEVEL` | `json` (default) or `text`; root log level |
+
+## Authentication and rate limits
+
+| Routes | API key | Rate limit |
+|---|---|---|
+| `/relay/*`, `/transactions/*` | required, `X-API-Key` header | per IP and per key |
+| `/policy`, `/policy/*` | not required | per IP |
+| `/metrics` | required (`X-API-Key` or `Authorization: Bearer`) | per IP and per key |
+| `/health`, `/ready`, `/docs`, `/openapi.json` | not required | none |
+
+`/policy` stays open because it serves the contract's own public state and
+its write routes only build *unsigned* transactions; it is still limited
+per IP, since each call can cost an RPC round trip.
+
+- **Keys.** `python -m app.security new-key` prints a new key and its
+  SHA-256 digest. Give the key to the client; put only the digest in
+  `BRIDLE_API_KEYS` (comma-separated for several clients). The service never
+  stores a usable key, and startup fails if a value there is not a digest.
+  Comparison is constant-time. With no digests configured, protected routes
+  answer 401 to everyone.
+- **401** for a missing or wrong key: `{"detail": {"error": "unauthorized", "message": "..."}}`
+  with a `WWW-Authenticate: X-API-Key` header.
+- **429** over a limit: `{"detail": {"error": "rate_limited", "message": "...", "retry_after": 30}}`
+  with a `Retry-After` header in whole seconds. The per-IP limit is checked
+  before the key, so key guessing is limited too.
+- Limits are token buckets held **in process memory**: they reset on
+  restart and each worker process has its own. Behind a reverse proxy, run
+  uvicorn with `--proxy-headers --forwarded-allow-ips=<proxy IP>` so the
+  limit applies to the real client address, not the proxy's.
+- **Local development** can set `BRIDLE_AUTH_DISABLED=true`. The service
+  logs a warning at startup, and refuses to start if `BRIDLE_ENV=production`.
+
+### Request IDs and logs
+
+Every response has an `X-Request-ID` header (the caller's own value is kept
+if it is 1-128 characters of `A-Z a-z 0-9 . _ -`). Logs are one JSON object
+per line (`LOG_FORMAT=json`), and every line written during a request
+carries its `request_id` (and `api_key_id`, the first 12 characters of the
+key's digest, once authenticated). One `bridle.request` line per request
+records method, path (never the query string), status and duration;
+uvicorn's own access log is switched off in favor of it. Request bodies,
+API keys and secret seeds are never logged, and a filter redacts any secret
+seed or long base64 run (such as authorization-entry XDR) that reaches a
+log message anyway.
 
 ## Running the sync worker
 
@@ -193,6 +282,32 @@ Full request/response schemas are in `/docs` (OpenAPI, auto-generated
 from `app/schemas.py`). Payments require signing, so they can't be
 demonstrated with plain curl — use the SDK (see below) or the equivalent
 snippet here. Everything else is a normal curl-able REST call.
+
+### `GET /health` and `GET /ready` — probes
+
+`/health` is liveness: it answers `{"status": "ok"}` whenever the process
+serves HTTP and checks nothing else. `/ready` is readiness: 200 when every
+check passes, 503 otherwise, same body either way:
+
+```json
+{"status": "ready", "checks": {
+  "database": {"ok": true},
+  "rpc": {"ok": true, "network_passphrase": "Test SDF Network ; September 2015"},
+  "contract": {"ok": true, "contract_id": "C...", "version_check": "unavailable"}}}
+```
+
+- `database`: `SELECT 1` succeeds.
+- `rpc`: the RPC answers `getNetwork` *and* serves the network
+  `NETWORK_PASSPHRASE` names. A mismatch fails the check.
+- `contract`: `BRIDLE_CONTRACT_ID` is set and is a valid contract address.
+  Checking the deployed contract's `version()` needs Bridle Contract v0.2;
+  until this backend targets it, `version_check` is `"unavailable"`.
+
+A failed check's `error` holds a short reason (only the exception type for
+unexpected errors; details go to the log). Each check has a
+`READY_CHECK_TIMEOUT_SECONDS` budget (default 3), and the result is reused
+for `READY_CACHE_SECONDS` (default 2) so frequent probes don't each cost an
+RPC call. Neither probe needs an API key or is rate limited.
 
 ### `POST /relay/prepare` + `POST /relay/submit` — the core relay
 
@@ -218,6 +333,16 @@ Rejected (403) — `rejection.reason` is one of `destination_not_allowlisted`,
 ```json
 {"detail": {"status": "rejected", "transaction_id": "...", "rejection": {"reason": "daily_cap_exceeded", "message": "..."}}}
 ```
+
+### `POST /relay/x402/prepare` + `POST /relay/x402/authorize` — x402 payments
+
+Used by `BridleClient.fetch()`; see [docs/X402_DESIGN.md](docs/X402_DESIGN.md).
+`prepare` runs the local pre-check and returns the unsigned
+`check_and_record_spend` entry plus the unsigned x402 payment transaction.
+`authorize` submits the signed `check_and_record_spend` and answers like
+`/relay/submit` (approved, or 403 with a `rejection`), except that
+`payment_tx_hash` is null: the relay never submits the x402 transfer. The
+paid API's facilitator settles it.
 
 ### Transaction log (read-only, for the dashboard)
 
@@ -309,7 +434,8 @@ from bridle_sdk import BridleClient, BridleRejected
 client = BridleClient(
     relay_url="http://localhost:8000",
     agent_secret_key="S...",
-    contract_id="C...",                                    # pin your Bridle Contract instance
+    api_key="brdl_...",  # issued by the relay's operator, sent as X-API-Key
+    contract_id="C...",  # pin your Bridle Contract instance
     network_passphrase="Test SDF Network ; September 2015",
 )
 try:
@@ -323,7 +449,9 @@ it decodes both entries and raises `BridleVerificationError` (nothing
 signed, nothing sent) unless the `transfer` is exactly `amount` to
 `destination` on the requested token, the `check_and_record_spend` matches,
 both are for this agent, and neither carries nested authorizations.
-`contract_id` and `network_passphrase` are optional but recommended. They
+A refused key raises `BridleAuthError` and a 429 raises `BridleRateLimited`
+(with `retry_after`); in both cases nothing was signed. `contract_id` and
+`network_passphrase` are optional but recommended. They
 also pin which contract runs the policy check and which network it's on.
 
 `agent_secret_key` is the Stellar secret key for the agent identity
@@ -331,17 +459,89 @@ registered with Bridle Contract — see "Auth model" above for why the SDK
 needs it and what it does with it (signs locally, never transmits it).
 See `sdk/README.md` for the async variant and install instructions.
 
+### Paying x402 APIs
+
+```python
+result = client.fetch("https://api.example.com/data", max_amount=100000)
+print(result.response.json())
+if result.payment:
+    print(result.payment.contract_tx_hash, result.payment.settlement)
+```
+
+`fetch()` makes the request. If the API answers 402 with x402 v2 payment
+requirements for Stellar, Bridle's contract checks and records the spend
+first. Only if the contract approves does the SDK sign the x402 payment and
+retry the request, once. A rejection raises `BridleRejected` and nothing is
+paid. `fetch_async()` is the async variant.
+
+Know the limits before relying on it:
+
+- **A gate and a record, not atomic enforcement.** The x402 transfer is
+  settled by the API's facilitator, not by the Bridle contract. An honest
+  SDK never signs a payment the contract rejected, but code holding the
+  agent's key can still pay an x402 API directly. With `pay()`, the
+  relay submits the payment itself.
+- **Not atomic.** If settlement fails after approval, the spend stays
+  recorded: the daily cap is consumed early, never exceeded.
+- Only x402 v2, the `exact` scheme, and sponsored fees (what the Stellar
+  scheme currently defines).
+
+[docs/X402_DESIGN.md](docs/X402_DESIGN.md) has the protocol sources, the
+full flow and the trust model, and
+[examples/x402_demo](examples/x402_demo) is a testnet demo.
+
+### LangChain, CrewAI and MCP
+
+`bridle-sdk[langchain]` and `bridle-sdk[crewai]` give an agent Bridle's
+policy and payment tools in those frameworks; see
+[examples/agent_frameworks](examples/agent_frameworks).
+
+`pip install "bridle-sdk[mcp]"` adds `bridle-mcp`, an MCP server that gives
+an AI agent read-only policy tools and, if you opt in, `pay` and
+`fetch_paid_url`. Each runs through the same on-chain check. Setup is in
+[sdk/README.md](sdk/README.md#mcp-server).
+
 ## Testing
 
 ```bash
-pip install -r requirements.txt   # includes pytest, pytest-asyncio
-pip install -e sdk/
-pytest
-ruff check .                      # same lint CI runs
+pip install --require-hashes -r requirements-dev.lock   # exact, hash-pinned versions CI uses
+pip install --no-deps -e sdk/
+ruff check . && ruff format --check .
+mypy
+pytest --cov
 ```
 
-CI (`.github/workflows/ci.yml`) runs both on Python 3.11 and 3.12 for every
-push to `main` and every pull request.
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull
+request:
+
+- **backend** (Python 3.11, 3.12, 3.13): `ruff check`, `ruff format --check`,
+  `mypy` (config in `mypy.ini`), and `pytest --cov`, which fails below the
+  floor in `.coveragerc`.
+- **sdk** (Python 3.10, 3.11, 3.12, 3.13): installs *only* `sdk/` and its
+  `test` extra, checks that no server dependency is present, and runs
+  `sdk/tests/`. This is what backs the SDK's `requires-python = ">=3.10"`.
+  It then installs the `mcp` extra and runs the MCP server tests.
+- **integrations** (Python 3.12, 3.13): installs the SDK with LangChain and
+  CrewAI, type-checks the adapters and runs their tests.
+- **dependency audit**: `pip-audit` against both lock files.
+
+### Dependencies
+
+`requirements.txt` (runtime) and `requirements-dev.txt` (tools) hold
+readable version ranges. `requirements.lock` and `requirements-dev.lock`
+are the exact, hash-pinned sets that CI installs. After changing a range,
+regenerate both locks with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv pip compile requirements.txt --universal --python-version 3.11 --generate-hashes --no-header -o requirements.lock
+uv pip compile requirements-dev.txt --universal --python-version 3.11 --generate-hashes --no-header -o requirements-dev.lock
+```
+
+(The two-line comment at the top of each lock says the same; keep it when
+regenerating.) Dependabot opens weekly PRs for pip ranges, GitHub Actions
+and the Docker base image.
+
+### What the tests cover
 
 - `tests/test_policy_service.py` — unit tests for the local pre-check,
   covering the same scenarios expected of the contract's own test suite
@@ -363,9 +563,21 @@ push to `main` and every pull request.
 - `tests/test_sync_worker.py` — sync worker ingestion of real
   `spend_approved` / `spend_rejected` / policy events, including the
   contract `RejectReason` → API `rejection_reason` mapping and dedupe.
-- `tests/test_sdk_client.py` — the SDK's signing step, including refusing
-  tampered `/relay/prepare` entries (other destination, amount, token,
-  function, signer, contract, network, or nested authorizations).
+- `sdk/tests/test_verify_before_signing.py` — the SDK's signing step,
+  including refusing tampered `/relay/prepare` entries (other destination,
+  amount, token, function, signer, contract, network, or nested
+  authorizations). `tests/test_sdk_client.py` runs the SDK against the real
+  app in-process.
+- `tests/test_x402_api.py`, `sdk/tests/test_x402_fetch.py` — the x402 routes
+  and `fetch()`: a rejection means the x402 payment is never signed, an
+  approval signs it exactly once, tampered payment transactions are refused,
+  and the API key never reaches the paid API.
+- `tests/test_security.py`, `tests/test_ready.py`, `tests/test_metrics.py`,
+  `tests/test_migrations.py` — API keys and rate limits, readiness, metrics
+  labels, and migrations (including upgrading a v0.1 database).
+- `sdk/tests/test_mcp_server.py`, `test_agent_tools.py`,
+  `test_integration_langchain.py`, `test_integration_crewai.py` — the agent
+  tools through each framework's own interface.
 - `tests/test_transactions_api.py` — filtering, pagination, and the
   summary/stats aggregate calculations against a seeded in-memory SQLite DB.
 
@@ -384,19 +596,24 @@ See [docs/INTEGRATION_TESTING.md](docs/INTEGRATION_TESTING.md) for
 building the wasm, the manual path against your own deployment, and the
 recorded passing run.
 
-**Latency note:** this sits in a payment hot path, and it now makes more
-RPC round trips than a single-call design would: `/relay/prepare` does a
+**Latency note:** this sits in a payment hot path. `/relay/prepare` does a
 policy read (usually cache-served) plus two simulate calls; `/relay/submit`
 does another policy read plus two submit-and-poll cycles (one for
-check_and_record_spend, one for the transfer). On testnet, a single RPC
-round trip typically runs 200–800ms and a submit-and-poll cycle (submit +
-wait for the ledger to close) is closer to 1–6s, so a full `pay()` call —
-both HTTP round trips combined — should typically land in the
-low-to-mid single-digit seconds. This is a direct consequence of the
-confirmed auth model (two agent-signed, sequentially-submitted on-chain
-calls) rather than something this backend can optimize away; treat calls
-well past `REQUEST_TIMEOUT_SECONDS` (default 8s, per HTTP call) as an RPC
-latency signal to investigate, not a reason to raise it.
+check_and_record_spend, one for the transfer), each of which waits for a
+ledger to close. That is a consequence of the auth model (two
+agent-signed, sequentially submitted on-chain calls), not something this
+backend can optimize away.
+
+Measured on 2026-12-04 from one machine against
+`soroban-testnet.stellar.org` (15 calls each): an RPC round trip
+(`getLatestLedger`) had a median of 331 ms (325–933 ms); `GET
+/policy?fresh=true`, which reads the contract through the relay, 379 ms
+(366–888 ms); a cache-served `GET /policy`, 8 ms. A full `pay()` has not
+been timed separately; the six testnet integration tests, which include
+contract deployment and several payments, took 59.5 s in total
+(docs/INTEGRATION_TESTING.md). Treat calls well past
+`REQUEST_TIMEOUT_SECONDS` (default 8 s, per HTTP call) as an RPC latency
+signal to investigate.
 
 ## Project layout
 
@@ -408,8 +625,15 @@ app/
   models.py          ORM models (Transaction, ContractEvent, SyncCursor)
   schemas.py         Pydantic request/response models (also the OpenAPI schema)
   deps.py            FastAPI dependency providers
+  security.py        API key check, rate limits, `python -m app.security new-key`
+  logging_config.py  JSON logs, request IDs, log redaction
+  migrations.py      Runs Alembic at startup; adopts v0.1 databases
+  metrics.py         Prometheus counters and histograms (no secrets in labels)
   routers/
+    health.py        GET /health (liveness), GET /ready (readiness)
+    metrics.py       GET /metrics (Prometheus; API key required)
     relay.py         POST /relay/prepare, POST /relay/submit
+    x402.py          POST /relay/x402/prepare, POST /relay/x402/authorize
     transactions.py  GET /transactions, /transactions/summary, /transactions/stats
     policy.py        GET /policy, POST /policy/* (owner-only contract calls, see above)
   services/
@@ -417,9 +641,18 @@ app/
     policy_service.py   Pure, testable local pre-check logic
     policy_cache.py     Short-TTL cache in front of policy reads (pre-check and GET /policy)
     sync_worker.py      Background polling loop
+migrations/          Alembic environment and revisions (alembic.ini at the root)
 sdk/
-  bridle_sdk/        Minimal client SDK package
-tests/
+  bridle_sdk/
+    client.py        BridleClient: pay(), fetch() and verify-before-signing
+    x402.py          x402 v2 parsing and payment signing for fetch()
+    tools.py         Agent tools shared by the adapters below
+    mcp_server.py    bridle-mcp (extra: mcp)
+    integrations/    LangChain and CrewAI tools (extras: langchain, crewai)
+  tests/             SDK tests; run with only the SDK installed
+tests/               Backend tests; tests/integration/ runs against testnet
+examples/            x402_demo/, agent_frameworks/ (testnet only)
+docs/                X402_DESIGN.md, DEPLOYMENT.md, INTEGRATION_TESTING.md
 ```
 
 ## Non-goals (v1)

@@ -1,0 +1,157 @@
+# Deploying Bridle Backend
+
+This guide covers running the backend as a container, the settings that
+matter in production, monitoring, and backing up the SQLite database.
+Everything here is about this repo's relay and API; deploying the Soroban
+contract is covered in Bridle-Contract.
+
+## What you need
+
+- A deployed Bridle Contract instance (`BRIDLE_CONTRACT_ID`).
+- A funded Stellar account for the relayer (`RELAYER_SECRET_KEY`). It only
+  pays network fees; it cannot authorize spends (README, "Auth model").
+  Fund it with just enough XLM for fees and watch its balance.
+- A Soroban RPC endpoint for the same network (`SOROBAN_RPC_URL`,
+  `NETWORK_PASSPHRASE`). `GET /ready` fails if the two disagree.
+- At least one API key for your agents and dashboard (`BRIDLE_API_KEYS`).
+
+## Run with Docker
+
+```bash
+cp .env.example .env      # fill in the values above
+python -m app.security new-key   # or: docker run --rm bridle-backend python -m app.security new-key
+docker build -t bridle-backend .
+docker run -d --name bridle --env-file .env -p 8000:8000 -v bridle-data:/data bridle-backend
+curl -s localhost:8000/ready
+```
+
+The image:
+
+- installs `requirements.lock` with `--require-hashes`;
+- runs as an unprivileged user (uid 10001), never root;
+- keeps the SQLite database at `/data/bridle.db` (mount a volume on `/data`);
+- defaults to `BRIDLE_ENV=production`, so `BRIDLE_AUTH_DISABLED=true` is
+  refused at startup;
+- has a `HEALTHCHECK` on `GET /health` (liveness). It deliberately does not
+  use `/ready`, so an RPC outage does not get a healthy container restarted.
+  Point your load balancer's readiness check at `/ready` instead;
+- applies database migrations at startup (`DB_AUTO_MIGRATE=true`).
+
+For local use, `docker compose up --build` does the same with
+`BRIDLE_ENV=development`, publishes the port on 127.0.0.1 only, and keeps
+data in the `bridle-data` volume.
+
+## Production settings
+
+| Setting | Recommendation |
+|---|---|
+| `BRIDLE_ENV` | `production` (the image's default) |
+| `BRIDLE_API_KEYS` | One digest per client, so you can revoke one without the others. Never the keys themselves. |
+| `CORS_ALLOW_ORIGINS` | Your dashboard's exact origin, not `*` |
+| `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` | Defaults are 120 and 60 per minute. Size the per-key limit to your agent's real payment rate. |
+| `LOG_FORMAT` | `json` (the default), for your log pipeline |
+| `FORWARDED_ALLOW_IPS` | Your reverse proxy's address (read by uvicorn), so client IPs and per-IP limits are real |
+| `DB_AUTO_MIGRATE` | `true` for a single instance; `false` plus a migrate step if several processes share a database |
+
+### Behind a reverse proxy
+
+Terminate TLS at the proxy; the API key travels in a header and must not
+cross the network in clear text. uvicorn trusts `X-Forwarded-For` only from
+the addresses in `FORWARDED_ALLOW_IPS` (default `127.0.0.1`). If that does
+not include your proxy, every request appears to come from the proxy and
+all clients share one per-IP bucket.
+
+### One process, one instance
+
+Run a single worker process per instance (the image does). Three things
+are per process today:
+
+- rate-limit buckets, so N workers allow N times the configured rate;
+- the background sync worker, so N workers would poll the chain N times;
+- SQLite allows one writer at a time.
+
+Scaling out needs a shared rate-limit store, a single sync-worker leader,
+and Postgres. None of these exist yet; they are tracked as open issues.
+
+### Postgres
+
+`DATABASE_URL` accepts any SQLAlchemy async URL, but the Postgres driver
+(`asyncpg`) is not in `requirements.txt`, and the migrations have only been
+run against SQLite in CI. Treat Postgres as untested until both change.
+
+## Database migrations
+
+See README, "Database migrations". With the image, migrations run at
+startup. To run them as a separate step:
+
+```bash
+docker run --rm --env-file .env -e DB_AUTO_MIGRATE=false -v bridle-data:/data bridle-backend alembic upgrade head
+```
+
+## Monitoring
+
+- `GET /health`: liveness. Cheap, no dependencies.
+- `GET /ready`: readiness. Database, RPC (and its network) and contract
+  configuration. 503 with a per-check reason when something is wrong.
+- `GET /metrics`: Prometheus text format. Requires an API key, sent as
+  `X-API-Key` or `Authorization: Bearer <key>`. Issue the scraper its own key.
+
+Metrics (labels are fixed sets; never addresses, amounts, keys or XDR):
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `bridle_http_requests_total` | `method`, `route` (template), `status` | Requests handled |
+| `bridle_http_request_duration_seconds` | `method`, `route` | Request latency |
+| `bridle_spend_decisions_total` | `outcome`, `reason` | Every payment attempt the relay logged |
+| `bridle_rpc_request_duration_seconds` | `method` | Soroban RPC latency per call |
+| `bridle_rpc_errors_total` | `method` | RPC calls that raised |
+
+Example Prometheus scrape job:
+
+```yaml
+scrape_configs:
+  - job_name: bridle-backend
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/bridle_api_key   # the key, not its digest
+    static_configs:
+      - targets: ["bridle.internal:8000"]
+```
+
+Worth alerting on: `/ready` failing, a rising rate of
+`bridle_spend_decisions_total{reason="upstream_error"}`, RPC p95 latency
+near `REQUEST_TIMEOUT_SECONDS`, and the relayer account's XLM balance.
+
+## Backing up SQLite
+
+**What the database holds.** It is a log and cache: payment attempts,
+raw contract events and the sync cursor. The contract on-chain is the
+source of truth for policy and spend state, so losing the database never
+loses funds or policy. It does lose the history the dashboard shows, and
+the sync worker can only backfill events the RPC provider still retains,
+which is a limited window.
+
+**Do not copy the file while the app is running.** A plain `cp` can catch
+it mid-write. Use SQLite's online backup instead, which is safe while the
+app writes:
+
+```bash
+# inside the running container (python's sqlite3 module, no extra tools)
+docker exec bridle python -c "import sqlite3; src = sqlite3.connect('/data/bridle.db'); dst = sqlite3.connect('/data/backup.db'); src.backup(dst); dst.close(); src.close()"
+docker cp bridle:/data/backup.db ./bridle-$(date +%F).db
+docker exec bridle rm /data/backup.db
+
+# or, on a host with the sqlite3 CLI and the file on local disk
+sqlite3 bridle.db ".backup 'bridle-backup.db'"
+```
+
+Schedule it (e.g. daily, by cron or your platform's job runner), keep
+several generations, and store copies off the host.
+
+**Restore.** Stop the app, replace `/data/bridle.db` with the backup, and
+start it again. Migrations bring an older backup up to the current schema
+at startup. Check with `GET /ready` and `GET /transactions`.
+
+**Test your restores.** Opening a backup and running
+`PRAGMA integrity_check;` should print `ok`.

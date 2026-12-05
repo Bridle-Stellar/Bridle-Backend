@@ -11,8 +11,8 @@ You need Python 3.11 or newer.
 ```bash
 python -m venv .venv
 source .venv/bin/activate        # .venv\Scripts\activate on Windows
-pip install -r requirements.txt  # app + pytest + ruff
-pip install -e sdk/              # the client SDK, used by the tests
+pip install --require-hashes -r requirements-dev.lock  # app + test/lint tools, exact versions
+pip install --no-deps -e sdk/                         # the client SDK, used by the tests
 ```
 
 You don't need a Stellar account, a deployed contract, or a `.env` to run
@@ -21,12 +21,21 @@ and [docs/INTEGRATION_TESTING.md](docs/INTEGRATION_TESTING.md).
 
 ## Test and lint
 
-These are the same checks CI runs on Python 3.11 and 3.12 for every PR.
-Run them before you push:
+These are the checks CI runs for every PR (backend on Python 3.11-3.13,
+SDK alone on 3.10-3.13). Run them before you push:
 
 ```bash
-ruff check .        # add --fix for import order and similar
-pytest
+ruff check .          # add --fix for import order and similar
+ruff format .         # CI runs `ruff format --check .`
+mypy                  # config in mypy.ini
+pytest --cov          # fails below the floor in .coveragerc
+```
+
+The SDK must keep working without the server's dependencies. Its own tests
+are in `sdk/tests/` and must not import `app`. To run them the way CI does:
+
+```bash
+cd sdk && pip install ".[test]" && python -m pytest tests
 ```
 
 The unit tests never touch a network. If your change touches how this

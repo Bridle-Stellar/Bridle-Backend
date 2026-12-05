@@ -1,0 +1,108 @@
+"""
+Liveness and readiness probes. Neither needs an API key or counts against
+rate limits.
+
+GET /health is liveness: the process is up and serving HTTP. It touches
+nothing else, so an orchestrator restarting on its failure never restarts
+a healthy process because a dependency is down.
+
+GET /ready is readiness: this instance can do its job right now.
+  - database: a trivial query succeeds
+  - rpc: the Soroban RPC endpoint answers getNetwork, and its passphrase is
+    the one this service is configured for (a mismatch means every signed
+    entry would be for the wrong network)
+  - contract: BRIDLE_CONTRACT_ID is set and is a valid contract address.
+    Checking the deployed contract's version() is pending Bridle Contract
+    v0.2, which adds that function; until then this is reported as
+    "version_check": "unavailable" rather than skipped silently.
+It answers 200 when every check passes and 503 otherwise, with the same
+body either way. Results are reused for READY_CACHE_SECONDS.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+from stellar_sdk.strkey import StrKey
+
+from app.config import Settings
+from app.database import get_db
+from app.deps import get_app_settings, get_soroban_client
+from app.schemas import ReadinessResponse
+from app.services.soroban_client import SorobanContractClient
+
+logger = logging.getLogger("bridle.health")
+
+router = APIRouter(tags=["meta"])
+
+
+@router.get("/health", summary="Liveness check")
+async def health() -> dict:
+    return {"status": "ok"}
+
+
+@router.get(
+    "/ready",
+    response_model=ReadinessResponse,
+    responses={503: {"description": "At least one dependency check failed.", "model": ReadinessResponse}},
+    summary="Readiness check",
+    description="Checks the database, the Soroban RPC endpoint (and that it serves the configured network) and the contract configuration.",
+)
+async def ready(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    client: SorobanContractClient = Depends(get_soroban_client),
+    settings: Settings = Depends(get_app_settings),
+) -> JSONResponse:
+    cached = getattr(request.app.state, "ready_cache", None)
+    now = time.monotonic()
+    if cached is not None and now - cached[0] < settings.ready_cache_seconds:
+        body = cached[1]
+    else:
+        body = await _run_checks(db, client, settings)
+        request.app.state.ready_cache = (now, body)
+    return JSONResponse(status_code=200 if body["status"] == "ready" else 503, content=body)
+
+
+async def _run_checks(db: AsyncSession, client: SorobanContractClient, settings: Settings) -> dict[str, Any]:
+    async def database() -> dict[str, Any]:
+        await db.execute(text("SELECT 1"))
+        return {"ok": True}
+
+    async def rpc() -> dict[str, Any]:
+        passphrase = await client.rpc_network_passphrase()
+        if passphrase != settings.network_passphrase:
+            return {"ok": False, "error": f"RPC serves {passphrase!r} but NETWORK_PASSPHRASE is {settings.network_passphrase!r}."}
+        return {"ok": True, "network_passphrase": passphrase}
+
+    async def contract() -> dict[str, Any]:
+        contract_id = settings.bridle_contract_id
+        if not contract_id:
+            return {"ok": False, "error": "BRIDLE_CONTRACT_ID is not set."}
+        if not StrKey.is_valid_contract(contract_id):
+            return {"ok": False, "error": "BRIDLE_CONTRACT_ID is not a valid contract address."}
+        return {"ok": True, "contract_id": contract_id, "version_check": "unavailable"}
+
+    names = ("database", "rpc", "contract")
+    results = await asyncio.gather(*(_timed(check, settings.ready_check_timeout_seconds) for check in (database, rpc, contract)))
+    checks = dict(zip(names, results, strict=True))
+    return {"status": "ready" if all(c["ok"] for c in checks.values()) else "not_ready", "checks": checks}
+
+
+async def _timed(check: Callable[[], Awaitable[dict[str, Any]]], timeout: float) -> dict[str, Any]:
+    try:
+        return await asyncio.wait_for(check(), timeout=timeout)
+    except TimeoutError:
+        return {"ok": False, "error": f"Timed out after {timeout:g}s."}
+    except Exception as exc:  # noqa: BLE001 - a failed check is reported, never raised
+        # /ready is public: return only the exception type, log the details.
+        logger.warning("Readiness check %s failed", getattr(check, "__name__", "?"), exc_info=True)
+        return {"ok": False, "error": type(exc).__name__}

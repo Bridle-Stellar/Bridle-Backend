@@ -1,5 +1,7 @@
 """Exceptions surfaced by BridleClient, mirroring the relay's structured rejections."""
 
+from __future__ import annotations
+
 
 class BridleRejected(Exception):
     """Raised when the Bridle relay denies a payment.
@@ -27,3 +29,19 @@ class BridleVerificationError(BridleUpstreamError):
     (different destination, amount, token, contract, network, or extra
     nested authorizations). Nothing was signed or sent. Treat the relay as
     untrustworthy until you know why."""
+
+
+class BridleAuthError(BridleUpstreamError):
+    """The relay answered 401: the API key is missing or not accepted.
+    Nothing was signed or submitted."""
+
+
+class BridleRateLimited(BridleUpstreamError):
+    """The relay answered 429. Wait `retry_after` seconds (None if the relay
+    did not say) before retrying. Nothing was signed or submitted."""
+
+    def __init__(self, retry_after: float | None):
+        self.retry_after = retry_after
+        super().__init__(
+            f"Rate limited by the Bridle relay; retry after {retry_after}s." if retry_after else "Rate limited by the Bridle relay."
+        )
