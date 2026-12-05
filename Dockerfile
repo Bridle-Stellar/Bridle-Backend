@@ -2,7 +2,7 @@
 #   docker build -t bridle-backend .
 #   docker run --env-file .env -p 8000:8000 -v bridle-data:/data bridle-backend
 # See docs/DEPLOYMENT.md.
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
