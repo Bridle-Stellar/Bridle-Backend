@@ -347,11 +347,14 @@ paid API's facilitator settles it.
 ### Transaction log (read-only, for the dashboard)
 
 ```bash
-curl "http://localhost:8000/transactions?status=rejected&limit=20"
+curl "http://localhost:8000/transactions?status=rejected&token=native&limit=20"
+curl "http://localhost:8000/transactions?start_date=2026-10-01T00:00:00Z&end_date=2026-10-08T00:00:00Z"
 curl "http://localhost:8000/transactions/summary"
 curl "http://localhost:8000/transactions/stats?bucket=day"
 curl "http://localhost:8000/transactions/{id}"
 ```
+
+`GET /transactions` supports `status` (`approved` | `rejected`), `destination`, `token` (`native` or SEP-41 contract ID), `start_date` (inclusive ISO 8601), `end_date` (exclusive ISO 8601), `limit` (`1..200`), and `offset` (`>= 0`), ordered deterministically by `(created_at DESC, id DESC)`.
 
 ### `GET /policy` — current on-chain policy (read-only)
 

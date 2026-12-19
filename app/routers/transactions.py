@@ -39,23 +39,37 @@ MAX_PAGE_SIZE = 200
     "",
     response_model=TransactionPage,
     summary="List transactions",
-    description="Paginated transaction log, newest first, with optional filtering by date range, status, and destination.",
+    description="Paginated transaction log, newest first, with optional filtering by date range, status, destination, and token.",
 )
 async def list_transactions(
     db: AsyncSession = Depends(get_db),
     status: PaymentStatus | None = Query(default=None, description="Filter to only approved or only rejected."),
-    destination: str | None = Query(default=None, description="Filter to a single destination address."),
+    destination: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=64,
+        pattern=r"^\S+$",
+        description="Filter to a single destination address.",
+    ),
+    token: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=64,
+        pattern=r"^\S+$",
+        description="Filter to a single token ('native' or SEP-41 contract ID).",
+    ),
     start_date: datetime | None = Query(default=None, description="Inclusive lower bound on created_at (ISO 8601)."),
     end_date: datetime | None = Query(default=None, description="Exclusive upper bound on created_at (ISO 8601)."),
     limit: int = Query(default=50, ge=1, le=MAX_PAGE_SIZE),
     offset: int = Query(default=0, ge=0),
 ) -> TransactionPage:
-    filters = _build_filters(status, destination, start_date, end_date)
+    _validate_date_range(start_date, end_date)
+    filters = _build_filters(status, destination, token, start_date, end_date)
 
     count_stmt = select(func.count()).select_from(Transaction).where(*filters)
     total = (await db.execute(count_stmt)).scalar_one()
 
-    stmt = select(Transaction).where(*filters).order_by(Transaction.created_at.desc()).limit(limit).offset(offset)
+    stmt = select(Transaction).where(*filters).order_by(Transaction.created_at.desc(), Transaction.id.desc()).limit(limit).offset(offset)
     rows = (await db.execute(stmt)).scalars().all()
 
     return TransactionPage(
@@ -107,7 +121,8 @@ async def stats(
     end_date: datetime | None = Query(default=None),
     bucket: str = Query(default="day", pattern="^(hour|day)$", description="Time bucket granularity."),
 ) -> StatsResponse:
-    filters = _build_filters(None, None, start_date, end_date)
+    _validate_date_range(start_date, end_date)
+    filters = _build_filters(None, None, None, start_date, end_date)
 
     by_dest_stmt = (
         select(
@@ -146,12 +161,25 @@ async def get_transaction(transaction_id: str, db: AsyncSession = Depends(get_db
 # -- helpers -------------------------------------------------------------------
 
 
-def _build_filters(status, destination, start_date, end_date) -> list:
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _validate_date_range(start_date: datetime | None, end_date: datetime | None) -> None:
+    if start_date is not None and end_date is not None and _as_utc(start_date) > _as_utc(end_date):
+        raise HTTPException(status_code=422, detail="start_date must be earlier than or equal to end_date.")
+
+
+def _build_filters(status, destination, token, start_date, end_date) -> list:
     filters = []
     if status is not None:
         filters.append(Transaction.status == status)
     if destination is not None:
         filters.append(Transaction.destination == destination)
+    if token is not None:
+        filters.append(Transaction.token == token)
     if start_date is not None:
         filters.append(Transaction.created_at >= start_date)
     if end_date is not None:
