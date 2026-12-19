@@ -7,6 +7,8 @@ app/routers/relay.py is exercised end to end — only the network
 submission itself is faked.
 """
 
+import asyncio
+
 import pytest
 from stellar_sdk import Asset, Keypair
 
@@ -118,3 +120,132 @@ async def test_every_attempt_is_logged_regardless_of_outcome(client, fake_client
 async def test_non_integer_amount_is_a_400(client):
     response = await _prepare(client, amount="not-a-number")
     assert response.status_code == 400
+
+
+async def test_concurrent_identical_relay_submits_record_once_and_reject_duplicate(client, fake_client):
+    """Two identical /relay/submit requests arriving together must not double-submit
+    or create duplicate Transaction rows. Uses an asyncio.Event barrier so the
+    overlap is 100% deterministic rather than timing-dependent."""
+    prepared = (await _prepare(client)).json()
+    submit_body = {
+        "agent_public_key": AGENT.public_key,
+        "destination": DEST,
+        "amount": "1000000",
+        "token": "native",
+        "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT),
+        "transfer_auth_entry_xdr": sign_entry(prepared["transfer_auth_entry_xdr"], AGENT),
+    }
+
+    entered_chain = asyncio.Event()
+    release_chain = asyncio.Event()
+    original_submit = fake_client.submit_check_and_record_spend
+
+    async def gated_submit(signed_entry_xdr: str):
+        entered_chain.set()
+        await release_chain.wait()
+        return await original_submit(signed_entry_xdr)
+
+    fake_client.submit_check_and_record_spend = gated_submit  # type: ignore[method-assign]
+
+    first_task = asyncio.create_task(client.post("/relay/submit", json=submit_body))
+    await asyncio.wait_for(entered_chain.wait(), timeout=2.0)
+
+    # Second identical request arrives while the first is paused mid-flight.
+    second_response = await client.post("/relay/submit", json=submit_body)
+    assert second_response.status_code == 409
+    assert "in progress" in second_response.json()["detail"].lower()
+
+    release_chain.set()
+    first_response = await first_task
+    assert first_response.status_code == 200
+    assert first_response.json()["status"] == "approved"
+
+    assert len(fake_client.spend_calls) == 1
+    assert len(fake_client.transfer_calls) == 1
+
+    log = (await client.get("/transactions")).json()
+    assert log["total"] == 1
+    assert len(log["items"]) == 1
+    assert log["items"][0]["status"] == "approved"
+
+
+async def test_concurrent_identical_relay_submits_via_gather_produce_single_row(client, fake_client):
+    """Firing two identical /relay/submit calls together via asyncio.gather yields
+    exactly one 200 approval, one 409 conflict, and one Transaction row."""
+    prepared = (await _prepare(client)).json()
+    submit_body = {
+        "agent_public_key": AGENT.public_key,
+        "destination": DEST,
+        "amount": "1000000",
+        "token": "native",
+        "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT),
+        "transfer_auth_entry_xdr": sign_entry(prepared["transfer_auth_entry_xdr"], AGENT),
+    }
+
+    r1, r2 = await asyncio.gather(
+        client.post("/relay/submit", json=submit_body),
+        client.post("/relay/submit", json=submit_body),
+    )
+
+    assert sorted([r1.status_code, r2.status_code]) == [200, 409]
+    assert len(fake_client.spend_calls) == 1
+    assert len(fake_client.transfer_calls) == 1
+
+    log = (await client.get("/transactions")).json()
+    assert log["total"] == 1
+
+
+async def test_replayed_identical_relay_submit_after_completion_returns_409(client, fake_client):
+    prepared = (await _prepare(client)).json()
+    submit_body = {
+        "agent_public_key": AGENT.public_key,
+        "destination": DEST,
+        "amount": "1000000",
+        "token": "native",
+        "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT),
+        "transfer_auth_entry_xdr": sign_entry(prepared["transfer_auth_entry_xdr"], AGENT),
+    }
+
+    first = await client.post("/relay/submit", json=submit_body)
+    assert first.status_code == 200
+
+    replay = await client.post("/relay/submit", json=submit_body)
+    assert replay.status_code == 409
+    assert "already processed" in replay.json()["detail"].lower()
+
+    assert len(fake_client.spend_calls) == 1
+    assert (await client.get("/transactions")).json()["total"] == 1
+
+
+async def test_concurrent_distinct_relay_submits_both_succeed(client, fake_client):
+    """Deduplication only rejects identical signed entries; two distinct payments
+    arriving concurrently must both succeed and record two rows."""
+    p1 = (await _prepare(client, amount="1000000")).json()
+    p2 = (await _prepare(client, amount="2000000")).json()
+
+    body1 = {
+        "agent_public_key": AGENT.public_key,
+        "destination": DEST,
+        "amount": "1000000",
+        "token": "native",
+        "spend_auth_entry_xdr": sign_entry(p1["spend_auth_entry_xdr"], AGENT),
+        "transfer_auth_entry_xdr": sign_entry(p1["transfer_auth_entry_xdr"], AGENT),
+    }
+    body2 = {
+        "agent_public_key": AGENT.public_key,
+        "destination": DEST,
+        "amount": "2000000",
+        "token": "native",
+        "spend_auth_entry_xdr": sign_entry(p2["spend_auth_entry_xdr"], AGENT),
+        "transfer_auth_entry_xdr": sign_entry(p2["transfer_auth_entry_xdr"], AGENT),
+    }
+
+    r1, r2 = await asyncio.gather(
+        client.post("/relay/submit", json=body1),
+        client.post("/relay/submit", json=body2),
+    )
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert len(fake_client.spend_calls) == 2
+    assert (await client.get("/transactions")).json()["total"] == 2

@@ -22,9 +22,12 @@ Payment Required (which would mean "no payment was attempted yet").
 
 from __future__ import annotations
 
+import hashlib
 import logging
+from collections import OrderedDict
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -54,6 +57,54 @@ from app.services.soroban_client import (
 logger = logging.getLogger("bridle.relay")
 
 router = APIRouter(prefix="/relay", tags=["relay"])
+
+
+class RelaySubmissionGuard:
+    """Deduplicates identical ``/relay/submit`` requests in flight and after completion.
+
+    Keyed by SHA-256 of the signed authorization entries (``spend_auth_entry_xdr``
+    and ``transfer_auth_entry_xdr``). Each signed Soroban entry commits to one
+    agent nonce and signature, so identical entries represent the exact same
+    payment attempt. Concurrent or replayed duplicates receive ``409 Conflict``
+    without triggering a second chain submission or duplicate ``Transaction`` row.
+    """
+
+    def __init__(self, max_completed: int = 10_000) -> None:
+        self._in_flight: set[str] = set()
+        self._completed: OrderedDict[str, None] = OrderedDict()
+        self._max_completed = max_completed
+
+    @staticmethod
+    def fingerprint(spend_auth_entry_xdr: str, transfer_auth_entry_xdr: str) -> str:
+        raw = f"{spend_auth_entry_xdr}\x1f{transfer_auth_entry_xdr}".encode()
+        return hashlib.sha256(raw).hexdigest()
+
+    def acquire(self, key: str) -> Literal["acquired", "in_flight", "completed"]:
+        if key in self._in_flight:
+            return "in_flight"
+        if key in self._completed:
+            self._completed.move_to_end(key)
+            return "completed"
+        self._in_flight.add(key)
+        return "acquired"
+
+    def complete(self, key: str) -> None:
+        self._in_flight.discard(key)
+        self._completed[key] = None
+        self._completed.move_to_end(key)
+        while len(self._completed) > self._max_completed:
+            self._completed.popitem(last=False)
+
+    def release(self, key: str) -> None:
+        self._in_flight.discard(key)
+
+
+def _get_relay_guard(request: Request) -> RelaySubmissionGuard:
+    guard = getattr(request.app.state, "relay_guard", None)
+    if not isinstance(guard, RelaySubmissionGuard):
+        guard = RelaySubmissionGuard()
+        request.app.state.relay_guard = guard
+    return guard
 
 
 @router.post(
@@ -109,16 +160,22 @@ async def prepare_payment(
 @router.post(
     "/submit",
     response_model=RelayPaymentResponse,
-    responses={403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse}},
+    responses={
+        403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse},
+        409: {"description": "Duplicate relay submission is already in progress or already processed."},
+    },
     summary="Submit a signed payment",
     description=(
         "Submits the agent-signed authorization entries from /relay/prepare. Checks them against "
         "on-chain policy via check_and_record_spend and, only if approved, submits the SEP-41 "
-        "transfer. Every attempt is logged regardless of outcome."
+        "transfer. Every attempt is logged regardless of outcome. Concurrent or replayed "
+        "submissions carrying identical signed authorization entries are rejected with 409 "
+        "Conflict without creating duplicate transaction rows."
     ),
 )
 async def submit_payment(
     payload: RelaySubmitRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     client: SorobanContractClient = Depends(get_soroban_client),
     cache: PolicyStateCache = Depends(get_policy_cache),
@@ -132,63 +189,95 @@ async def submit_payment(
     _validate_spend_invocation(spend_invocation, payload, settings, token_contract_id, amount)
     _validate_transfer_invocation(transfer_invocation, payload, token_contract_id, amount)
 
-    policy = await cache.get()
-    precheck = precheck_payment(policy, payload.destination, amount)
-    if not precheck.approved:
-        reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
-        tx = await _log(
-            db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message
-        )
-        raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
+    guard = _get_relay_guard(request)
+    submission_key = guard.fingerprint(payload.spend_auth_entry_xdr, payload.transfer_auth_entry_xdr)
+    state = guard.acquire(submission_key)
+    if state == "in_flight":
+        raise HTTPException(status_code=409, detail="Duplicate relay submission is already in progress.")
+    if state == "completed":
+        raise HTTPException(status_code=409, detail="Duplicate relay submission was already processed.")
 
+    completed = False
     try:
-        authorization = await client.submit_check_and_record_spend(payload.spend_auth_entry_xdr)
-    except SorobanCallError as exc:
-        logger.exception("check_and_record_spend submission failed")
-        tx = await _log(
-            db,
-            payload.agent_public_key,
-            payload.destination,
-            payload.token,
-            amount,
-            PaymentStatus.REJECTED,
-            RejectionReason.UPSTREAM_ERROR,
-            "Could not reach the policy contract.",
-        )
-        raise _rejection(
-            tx.id,
-            RejectionReason.UPSTREAM_ERROR,
-            "Could not reach the policy contract.",
-            payload.destination,
-            payload.amount,
-            payload.token,
-        ) from exc
+        policy = await cache.get()
+        precheck = precheck_payment(policy, payload.destination, amount)
+        if not precheck.approved:
+            reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
+            tx = await _log(
+                db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message
+            )
+            completed = True
+            raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
 
-    cache.invalidate()
+        try:
+            authorization = await client.submit_check_and_record_spend(payload.spend_auth_entry_xdr)
+        except SorobanCallError as exc:
+            logger.exception("check_and_record_spend submission failed")
+            tx = await _log(
+                db,
+                payload.agent_public_key,
+                payload.destination,
+                payload.token,
+                amount,
+                PaymentStatus.REJECTED,
+                RejectionReason.UPSTREAM_ERROR,
+                "Could not reach the policy contract.",
+            )
+            raise _rejection(
+                tx.id,
+                RejectionReason.UPSTREAM_ERROR,
+                "Could not reach the policy contract.",
+                payload.destination,
+                payload.amount,
+                payload.token,
+            ) from exc
 
-    if not authorization.authorized:
-        tx = await _log(
-            db,
-            payload.agent_public_key,
-            payload.destination,
-            payload.token,
-            amount,
-            PaymentStatus.REJECTED,
-            RejectionReason.CHAIN_AUTHORIZATION_DENIED,
-            authorization.reason or "Denied by on-chain policy check.",
-            contract_tx_hash=authorization.tx_hash or None,
-        )
-        raise _rejection(
-            tx.id, RejectionReason.CHAIN_AUTHORIZATION_DENIED, authorization.reason, payload.destination, payload.amount, payload.token
-        )
+        cache.invalidate()
 
-    try:
-        payment_hash = await client.submit_transfer(payload.transfer_auth_entry_xdr)
-    except SorobanCallError as exc:
-        # The spend was already authorized and recorded on-chain; delivery
-        # failed afterward. This is not a policy rejection — log it as
-        # approved-but-undelivered so it's visible for manual follow-up.
-        logger.error("Payment authorized on-chain but delivery failed: %s", exc)
+        if not authorization.authorized:
+            tx = await _log(
+                db,
+                payload.agent_public_key,
+                payload.destination,
+                payload.token,
+                amount,
+                PaymentStatus.REJECTED,
+                RejectionReason.CHAIN_AUTHORIZATION_DENIED,
+                authorization.reason or "Denied by on-chain policy check.",
+                contract_tx_hash=authorization.tx_hash or None,
+            )
+            completed = True
+            raise _rejection(
+                tx.id, RejectionReason.CHAIN_AUTHORIZATION_DENIED, authorization.reason, payload.destination, payload.amount, payload.token
+            )
+
+        try:
+            payment_hash = await client.submit_transfer(payload.transfer_auth_entry_xdr)
+        except SorobanCallError as exc:
+            # The spend was already authorized and recorded on-chain; delivery
+            # failed afterward. This is not a policy rejection — log it as
+            # approved-but-undelivered so it's visible for manual follow-up.
+            logger.error("Payment authorized on-chain but delivery failed: %s", exc)
+            tx = await _log(
+                db,
+                payload.agent_public_key,
+                payload.destination,
+                payload.token,
+                amount,
+                PaymentStatus.APPROVED,
+                None,
+                f"Authorized on-chain (tx {authorization.tx_hash}) but delivery failed: {exc}",
+                contract_tx_hash=authorization.tx_hash,
+            )
+            completed = True
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "transaction_id": tx.id,
+                    "message": "Payment was authorized on-chain but could not be delivered. See transaction log for details.",
+                },
+            ) from exc
+
         tx = await _log(
             db,
             payload.agent_public_key,
@@ -197,40 +286,27 @@ async def submit_payment(
             amount,
             PaymentStatus.APPROVED,
             None,
-            f"Authorized on-chain (tx {authorization.tx_hash}) but delivery failed: {exc}",
+            None,
             contract_tx_hash=authorization.tx_hash,
+            payment_tx_hash=payment_hash,
         )
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "transaction_id": tx.id,
-                "message": "Payment was authorized on-chain but could not be delivered. See transaction log for details.",
-            },
-        ) from exc
-
-    tx = await _log(
-        db,
-        payload.agent_public_key,
-        payload.destination,
-        payload.token,
-        amount,
-        PaymentStatus.APPROVED,
-        None,
-        None,
-        contract_tx_hash=authorization.tx_hash,
-        payment_tx_hash=payment_hash,
-    )
-    return RelayPaymentResponse(
-        status=PaymentStatus.APPROVED,
-        transaction_id=tx.id,
-        destination=payload.destination,
-        amount=payload.amount,
-        token=payload.token,
-        payment_tx_hash=payment_hash,
-        contract_tx_hash=authorization.tx_hash,
-        spent_today=authorization.spent_today,
-        remaining_today=authorization.remaining_today,
-    )
+        completed = True
+        return RelayPaymentResponse(
+            status=PaymentStatus.APPROVED,
+            transaction_id=tx.id,
+            destination=payload.destination,
+            amount=payload.amount,
+            token=payload.token,
+            payment_tx_hash=payment_hash,
+            contract_tx_hash=authorization.tx_hash,
+            spent_today=authorization.spent_today,
+            remaining_today=authorization.remaining_today,
+        )
+    finally:
+        if completed:
+            guard.complete(submission_key)
+        else:
+            guard.release(submission_key)
 
 
 # -- validation -----------------------------------------------------------------

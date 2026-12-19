@@ -30,6 +30,7 @@ from app.config import Settings
 from app.database import Base, get_db
 from app.deps import get_app_settings
 from app.main import app
+from app.routers.relay import RelaySubmissionGuard
 from app.security import API_KEY_HEADER, RateLimiters, hash_api_key
 from app.services.policy_cache import PolicyStateCache
 from app.services.soroban_client import (
@@ -284,6 +285,7 @@ async def client(session_factory, fake_client):
     app.state.soroban_client = fake_client
     app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
     app.state.rate_limiters = RateLimiters(test_settings)
+    app.state.relay_guard = RelaySubmissionGuard()
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test", headers={API_KEY_HEADER: TEST_API_KEY}) as ac:

@@ -334,6 +334,13 @@ Rejected (403) — `rejection.reason` is one of `destination_not_allowlisted`,
 {"detail": {"status": "rejected", "transaction_id": "...", "rejection": {"reason": "daily_cap_exceeded", "message": "..."}}}
 ```
 
+Duplicate submission (409) — `/relay/submit` deduplicates requests by the
+SHA-256 fingerprint of `(spend_auth_entry_xdr, transfer_auth_entry_xdr)`. If an
+identical signed submission arrives concurrently while the first is in flight,
+or is replayed after the first already recorded an outcome, the duplicate
+receives `409 Conflict` without submitting a second chain call or writing a
+duplicate `Transaction` row.
+
 ### `POST /relay/x402/prepare` + `POST /relay/x402/authorize` — x402 payments
 
 Used by `BridleClient.fetch()`; see [docs/X402_DESIGN.md](docs/X402_DESIGN.md).

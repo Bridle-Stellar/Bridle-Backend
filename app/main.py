@@ -65,6 +65,7 @@ app = FastAPI(
 )
 
 app.state.rate_limiters = RateLimiters(_settings)
+app.state.relay_guard = relay.RelaySubmissionGuard()
 
 # Registered before CORS so CORS is the outermost layer and its headers are
 # also on 401/429 responses.
