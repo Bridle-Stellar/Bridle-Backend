@@ -7,9 +7,11 @@ app/routers/relay.py is exercised end to end — only the network
 submission itself is faked.
 """
 
+import httpx
 import pytest
 from stellar_sdk import Asset, Keypair
 
+from app.services.soroban_client import SorobanCallError
 from tests.conftest import ALLOWLISTED_DESTINATION, OTHER_DESTINATION, TEST_NETWORK_PASSPHRASE, default_policy, sign_entry
 
 DEST = ALLOWLISTED_DESTINATION
@@ -118,3 +120,91 @@ async def test_every_attempt_is_logged_regardless_of_outcome(client, fake_client
 async def test_non_integer_amount_is_a_400(client):
     response = await _prepare(client, amount="not-a-number")
     assert response.status_code == 400
+
+
+async def test_prepare_simulation_failure_returns_502_and_writes_no_row(client, fake_client):
+    async def fail_sim(*args, **kwargs):
+        raise SorobanCallError("check_and_record_spend simulation failed: HostError")
+
+    fake_client.prepare_check_and_record_spend = fail_sim
+
+    response = await _prepare(client)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["error"] == "simulation_failed"
+    assert detail["retryable"] is True
+    assert "retry" in detail["message"].lower()
+    assert (await client.get("/transactions")).json()["total"] == 0
+
+
+@pytest.mark.parametrize("timeout_exc", [TimeoutError("rpc deadline"), httpx.ReadTimeout("read timed out")])
+async def test_prepare_rpc_timeout_returns_504_and_writes_no_row(client, fake_client, timeout_exc):
+    async def timeout_prepare(*args, **kwargs):
+        raise timeout_exc
+
+    fake_client.prepare_transfer = timeout_prepare
+
+    response = await _prepare(client)
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert detail["error"] == "rpc_timeout"
+    assert detail["retryable"] is True
+    assert "retry" in detail["message"].lower()
+    assert (await client.get("/transactions")).json()["total"] == 0
+
+
+async def test_submit_simulation_failure_returns_502_and_writes_no_row(client, fake_client):
+    prepared = (await _prepare(client)).json()
+
+    async def fail_submit(*args, **kwargs):
+        raise SorobanCallError("simulation rejected entry")
+
+    fake_client.submit_check_and_record_spend = fail_submit
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["error"] == "simulation_failed"
+    assert detail["retryable"] is True
+    assert "retry" in detail["message"].lower()
+    assert (await client.get("/transactions")).json()["total"] == 0
+
+
+async def test_submit_rpc_timeout_returns_504_and_writes_no_row(client, fake_client):
+    prepared = (await _prepare(client)).json()
+
+    async def timeout_submit(*args, **kwargs):
+        raise TimeoutError("soroban rpc timed out")
+
+    fake_client.submit_check_and_record_spend = timeout_submit
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert detail["error"] == "rpc_timeout"
+    assert detail["retryable"] is True
+    assert "retry" in detail["message"].lower()
+    assert (await client.get("/transactions")).json()["total"] == 0
+
+
+async def test_submit_transfer_timeout_returns_distinct_504_and_writes_no_partial_row(client, fake_client):
+    prepared = (await _prepare(client)).json()
+
+    async def timeout_transfer(*args, **kwargs):
+        raise httpx.ReadTimeout("transfer submit timed out")
+
+    fake_client.submit_transfer = timeout_transfer
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert detail["error"] == "transfer_timeout"
+    assert detail["retryable"] is True
+    assert detail["contract_tx_hash"]
+    assert "retry" in detail["message"].lower()
+    assert (await client.get("/transactions")).json()["total"] == 0

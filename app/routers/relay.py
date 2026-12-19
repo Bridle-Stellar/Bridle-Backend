@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,7 +60,11 @@ router = APIRouter(prefix="/relay", tags=["relay"])
 @router.post(
     "/prepare",
     response_model=PreparedPayment,
-    responses={403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse}},
+    responses={
+        403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse},
+        502: {"description": "Soroban simulation failed."},
+        504: {"description": "Timed out contacting Soroban RPC."},
+    },
     summary="Prepare a guarded payment for signing",
     description=(
         "Runs the fast local policy pre-check and, if it passes, returns two unsigned Soroban "
@@ -78,7 +83,15 @@ async def prepare_payment(
     amount = _parse_amount(payload.amount)
     token_contract_id = resolve_token_contract_id(payload.token, settings.network_passphrase)
 
-    policy = await cache.get()
+    try:
+        policy = await cache.get()
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        logger.warning("Timed out reading policy during /relay/prepare: %s", exc)
+        raise _rpc_timeout_error("preparing payment") from exc
+    except SorobanCallError as exc:
+        logger.exception("Failed to read policy during /relay/prepare")
+        raise _simulation_failed_error("preparing payment", exc) from exc
+
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
@@ -90,9 +103,12 @@ async def prepare_payment(
     try:
         spend_auth = await client.prepare_check_and_record_spend(payload.agent_public_key, payload.destination, token_contract_id, amount)
         transfer_auth = await client.prepare_transfer(payload.agent_public_key, payload.destination, token_contract_id, amount)
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        logger.warning("Timed out preparing authorization entries: %s", exc)
+        raise _rpc_timeout_error("preparing payment") from exc
     except SorobanCallError as exc:
         logger.exception("Failed to prepare authorization entries")
-        raise HTTPException(status_code=502, detail=f"Could not prepare payment: {exc}") from exc
+        raise _simulation_failed_error("preparing payment", exc) from exc
 
     return PreparedPayment(
         destination=payload.destination,
@@ -109,7 +125,11 @@ async def prepare_payment(
 @router.post(
     "/submit",
     response_model=RelayPaymentResponse,
-    responses={403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse}},
+    responses={
+        403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse},
+        502: {"description": "Soroban simulation or transfer delivery failed."},
+        504: {"description": "Timed out contacting Soroban RPC."},
+    },
     summary="Submit a signed payment",
     description=(
         "Submits the agent-signed authorization entries from /relay/prepare. Checks them against "
@@ -132,7 +152,15 @@ async def submit_payment(
     _validate_spend_invocation(spend_invocation, payload, settings, token_contract_id, amount)
     _validate_transfer_invocation(transfer_invocation, payload, token_contract_id, amount)
 
-    policy = await cache.get()
+    try:
+        policy = await cache.get()
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        logger.warning("Timed out reading policy during /relay/submit: %s", exc)
+        raise _rpc_timeout_error("submitting payment") from exc
+    except SorobanCallError as exc:
+        logger.exception("Failed to read policy during /relay/submit")
+        raise _simulation_failed_error("submitting payment", exc) from exc
+
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
@@ -143,26 +171,12 @@ async def submit_payment(
 
     try:
         authorization = await client.submit_check_and_record_spend(payload.spend_auth_entry_xdr)
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        logger.warning("check_and_record_spend timed out: %s", exc)
+        raise _rpc_timeout_error("submitting spend authorization") from exc
     except SorobanCallError as exc:
         logger.exception("check_and_record_spend submission failed")
-        tx = await _log(
-            db,
-            payload.agent_public_key,
-            payload.destination,
-            payload.token,
-            amount,
-            PaymentStatus.REJECTED,
-            RejectionReason.UPSTREAM_ERROR,
-            "Could not reach the policy contract.",
-        )
-        raise _rejection(
-            tx.id,
-            RejectionReason.UPSTREAM_ERROR,
-            "Could not reach the policy contract.",
-            payload.destination,
-            payload.amount,
-            payload.token,
-        ) from exc
+        raise _simulation_failed_error("submitting spend authorization", exc) from exc
 
     cache.invalidate()
 
@@ -184,6 +198,20 @@ async def submit_payment(
 
     try:
         payment_hash = await client.submit_transfer(payload.transfer_auth_entry_xdr)
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        logger.error("Payment authorized on-chain (tx %s) but transfer timed out: %s", authorization.tx_hash, exc)
+        raise HTTPException(
+            status_code=504,
+            detail={
+                "error": "transfer_timeout",
+                "contract_tx_hash": authorization.tx_hash,
+                "message": (
+                    "Timed out submitting the token transfer after spend authorization. "
+                    "No local transaction row was written; check on-chain status before retrying."
+                ),
+                "retryable": True,
+            },
+        ) from exc
     except SorobanCallError as exc:
         # The spend was already authorized and recorded on-chain; delivery
         # failed afterward. This is not a policy rejection — log it as
@@ -309,6 +337,28 @@ async def _log(
     await db.refresh(tx)
     record_spend_decision(status.value, reason.value if reason else None)
     return tx
+
+
+def _simulation_failed_error(stage: str, exc: SorobanCallError) -> HTTPException:
+    return HTTPException(
+        status_code=502,
+        detail={
+            "error": "simulation_failed",
+            "message": f"Soroban simulation failed while {stage}: {exc}. No transaction was recorded; retry once the issue is resolved.",
+            "retryable": True,
+        },
+    )
+
+
+def _rpc_timeout_error(stage: str) -> HTTPException:
+    return HTTPException(
+        status_code=504,
+        detail={
+            "error": "rpc_timeout",
+            "message": f"Timed out contacting Soroban RPC while {stage}. No transaction was recorded; safe to retry after a short backoff.",
+            "retryable": True,
+        },
+    )
 
 
 def _rejection(

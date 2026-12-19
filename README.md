@@ -334,6 +334,12 @@ Rejected (403) — `rejection.reason` is one of `destination_not_allowlisted`,
 {"detail": {"status": "rejected", "transaction_id": "...", "rejection": {"reason": "daily_cap_exceeded", "message": "..."}}}
 ```
 
+RPC / simulation failures (502 / 504) — when Soroban simulation fails (`502`,
+`detail.error = "simulation_failed"`) or the RPC times out (`504`,
+`detail.error = "rpc_timeout"` or `"transfer_timeout"`), the response includes
+`retryable: true` and retry guidance in `detail.message`, and no partial
+`Transaction` row is written.
+
 ### `POST /relay/x402/prepare` + `POST /relay/x402/authorize` — x402 payments
 
 Used by `BridleClient.fetch()`; see [docs/X402_DESIGN.md](docs/X402_DESIGN.md).
