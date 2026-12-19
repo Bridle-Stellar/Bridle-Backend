@@ -13,8 +13,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.database import session_scope
@@ -32,9 +35,16 @@ logger = logging.getLogger("bridle.sync_worker")
 
 
 class SyncWorker:
-    def __init__(self, client: SorobanContractClient, settings: Settings):
+    def __init__(
+        self,
+        client: SorobanContractClient,
+        settings: Settings,
+        *,
+        session_provider: Callable[[], AbstractAsyncContextManager[AsyncSession]] = session_scope,
+    ):
         self._client = client
         self._settings = settings
+        self._session_provider = session_provider
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
 
@@ -65,7 +75,7 @@ class SyncWorker:
         """Runs a single poll iteration. Returns the number of events ingested.
         Exposed separately from _run_loop so tests and manual scripts can
         trigger exactly one pass without spinning up the background task."""
-        async with session_scope() as db:
+        async with self._session_provider() as db:
             cursor = await db.get(SyncCursor, "default")
             if cursor is None:
                 # First run ever: start from the current ledger rather than
@@ -82,7 +92,7 @@ class SyncWorker:
         if not events:
             return 0
 
-        async with session_scope() as db:
+        async with self._session_provider() as db:
             for event in events:
                 await _ingest_event(db, event)
             cursor = await db.get(SyncCursor, "default")
