@@ -10,6 +10,7 @@ from stellar_sdk import Address, scval
 from stellar_sdk import xdr as stellar_xdr
 
 from app.services.soroban_client import (
+    ALL_CONTRACT_EVENTS,
     CONTRACT_REJECT_REASONS,
     SorobanCallError,
     _parse_policy_snapshot,
@@ -18,6 +19,7 @@ from app.services.soroban_client import (
     decode_raw_event,
     parse_spend_outcome_value,
 )
+from tests.fixtures import contract_events as all_events
 from tests.fixtures import testnet_interface as real
 
 
@@ -196,8 +198,141 @@ def test_event_data_holds_no_address_objects():
     # json.dumps in the sync worker would raise on a stellar_sdk Address.
     import json
 
-    for raw in (real.EVENT_SPEND_APPROVED, real.EVENT_SPEND_REJECTED_PER_CALL, real.EVENT_ALLOWLIST_ENTRY_ADDED):
+    for name, raw in all_events.ALL_EVENT_FIXTURES.items():
         event = decode_raw_event(*raw)
+        assert event.event_type == name
         json.dumps(event.data)
         assert "Address" not in event.topic
         assert not any(isinstance(v, Address) for v in event.data.values())
+
+
+def test_all_12_contract_events_have_fixtures():
+    assert len(ALL_CONTRACT_EVENTS) == 12
+    assert set(all_events.ALL_EVENT_FIXTURES.keys()) == set(ALL_CONTRACT_EVENTS)
+
+
+@pytest.mark.parametrize(
+    ("fixture", "expected_type", "expected_topic", "expected_data"),
+    [
+        (
+            all_events.EVENT_SPEND_APPROVED,
+            "spend_approved",
+            f"spend_approved.{real.AGENT}.{real.MERCHANT}",
+            {
+                "amount": 500_000_000,
+                "remaining_today": 9_500_000_000,
+                "spent_today": 500_000_000,
+                "token": real.TOKEN,
+            },
+        ),
+        (
+            all_events.EVENT_SPEND_REJECTED,
+            "spend_rejected",
+            f"spend_rejected.{real.AGENT}.{real.MERCHANT}",
+            {
+                "amount": 4_000_000_000,
+                "reason": ["ExceedsPerCallMax"],
+                "token": real.TOKEN,
+            },
+        ),
+        (
+            all_events.EVENT_DAILY_CAP_UPDATED,
+            "daily_cap_updated",
+            "daily_cap_updated",
+            {"new_cap": 20_000_000_000},
+        ),
+        (
+            all_events.EVENT_PER_CALL_MAX_UPDATED,
+            "per_call_max_updated",
+            "per_call_max_updated",
+            {"new_max": 5_000_000_000},
+        ),
+        (
+            all_events.EVENT_KILL_SWITCH_TOGGLED,
+            "kill_switch_toggled",
+            "kill_switch_toggled",
+            {"active": True},
+        ),
+        (
+            all_events.EVENT_ALLOWLIST_ENTRY_ADDED,
+            "allowlist_entry_added",
+            f"allowlist_entry_added.{real.MERCHANT}",
+            {"category": "compute"},
+        ),
+        (
+            all_events.EVENT_ALLOWLIST_ENTRY_REMOVED,
+            "allowlist_entry_removed",
+            f"allowlist_entry_removed.{real.MERCHANT}",
+            {},
+        ),
+        (
+            all_events.EVENT_AGENT_ADDED,
+            "agent_added",
+            f"agent_added.{real.AGENT}",
+            {},
+        ),
+        (
+            all_events.EVENT_AGENT_REMOVED,
+            "agent_removed",
+            f"agent_removed.{real.AGENT}",
+            {},
+        ),
+        (
+            all_events.EVENT_OWNERSHIP_TRANSFER_PROPOSED,
+            "ownership_transfer_proposed",
+            f"ownership_transfer_proposed.{real.OWNER}",
+            {
+                "expires_at_ledger": 6_195_268,
+                "pending_owner": real.MERCHANT,
+            },
+        ),
+        (
+            all_events.EVENT_OWNERSHIP_TRANSFER_CANCELLED,
+            "ownership_transfer_cancelled",
+            f"ownership_transfer_cancelled.{real.OWNER}",
+            {"pending_owner": real.MERCHANT},
+        ),
+        (
+            all_events.EVENT_OWNERSHIP_TRANSFERRED,
+            "ownership_transferred",
+            f"ownership_transferred.{real.OWNER}",
+            {"new_owner": real.MERCHANT},
+        ),
+    ],
+    ids=list(ALL_CONTRACT_EVENTS),
+)
+def test_decode_all_12_contract_events(fixture, expected_type, expected_topic, expected_data):
+    ledger, tx_hash, topics, value = fixture
+    event = decode_raw_event(ledger, tx_hash, topics, value)
+
+    assert event.ledger == ledger
+    assert event.tx_hash == tx_hash
+    assert event.event_type == expected_type
+    assert event.topic == expected_topic
+    assert event.data == expected_data
+
+
+def test_event_data_void_raises_instead_of_empty_map():
+    # Per INTERFACE.md, fieldless events carry an empty ScMap, never SCV_VOID.
+    ledger, tx_hash, topics, _ = all_events.EVENT_AGENT_ADDED
+    with pytest.raises(SorobanCallError, match="event data map"):
+        decode_raw_event(ledger, tx_hash, topics, scval.to_void().to_xdr())
+
+
+def test_scval_encoding_matches_verbatim_testnet_capture():
+    # Confirms the scval encoder used for spec-derived fixtures produces
+    # byte-identical XDR to the live Soroban host on testnet.
+    rebuilt_topics = [
+        scval.to_symbol("spend_approved").to_xdr(),
+        scval.to_address(real.AGENT).to_xdr(),
+        scval.to_address(real.MERCHANT).to_xdr(),
+    ]
+    rebuilt_value = _map(
+        amount=scval.to_int128(500_000_000),
+        remaining_today=scval.to_int128(9_500_000_000),
+        spent_today=scval.to_int128(500_000_000),
+        token=scval.to_address(real.TOKEN),
+    ).to_xdr()
+
+    assert rebuilt_topics == real.EVENT_SPEND_APPROVED[2]
+    assert rebuilt_value == real.EVENT_SPEND_APPROVED[3]
