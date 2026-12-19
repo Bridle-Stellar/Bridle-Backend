@@ -30,6 +30,7 @@ rationale carried over from the contract's README.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -43,6 +44,8 @@ from stellar_sdk.soroban_server_async import SorobanServerAsync
 
 from app.config import Settings
 from app.metrics import TimedRpc
+
+logger = logging.getLogger("bridle.soroban_client")
 
 # --- Confirmed contract function names -------------------------------------------
 CONTRACT_FN_INITIALIZE = "initialize"
@@ -73,6 +76,24 @@ EVENT_AGENT_ADDED = "agent_added"
 EVENT_AGENT_REMOVED = "agent_removed"
 EVENT_OWNERSHIP_TRANSFER_PROPOSED = "ownership_transfer_proposed"
 EVENT_OWNERSHIP_TRANSFERRED = "ownership_transferred"
+EVENT_OWNERSHIP_TRANSFER_CANCELLED = "ownership_transfer_cancelled"
+
+KNOWN_CONTRACT_EVENTS: frozenset[str] = frozenset(
+    {
+        EVENT_SPEND_APPROVED,
+        EVENT_SPEND_REJECTED,
+        EVENT_DAILY_CAP_UPDATED,
+        EVENT_PER_CALL_MAX_UPDATED,
+        EVENT_KILL_SWITCH_TOGGLED,
+        EVENT_ALLOWLIST_ENTRY_ADDED,
+        EVENT_ALLOWLIST_ENTRY_REMOVED,
+        EVENT_AGENT_ADDED,
+        EVENT_AGENT_REMOVED,
+        EVENT_OWNERSHIP_TRANSFER_PROPOSED,
+        EVENT_OWNERSHIP_TRANSFERRED,
+        EVENT_OWNERSHIP_TRANSFER_CANCELLED,
+    }
+)
 
 # --- Contract RejectReason variants (docs/INTERFACE.md, "RejectReason") ----------
 CONTRACT_REJECT_REASONS = (
@@ -257,7 +278,12 @@ class SorobanContractClient:
             filters=[EventFilter(type=EventFilterType.CONTRACT, contractIds=[self._contract_id])],
             limit=limit,
         )
-        return [decode_raw_event(e.ledger, e.transaction_hash, e.topic, e.value) for e in response.events]
+        decoded: list[RawContractEvent] = []
+        for event in response.events:
+            parsed = decode_event_or_skip(event.ledger, event.transaction_hash, event.topic, event.value)
+            if parsed is not None:
+                decoded.append(parsed)
+        return decoded
 
     # -- Agent-authorized spend flow -----------------------------------------------
     # See app/routers/relay.py for the two-step exchange these support: the
@@ -499,6 +525,36 @@ def decode_raw_event(ledger: int, tx_hash: str, topic_xdr_list: list, value_xdr)
     )
 
 
+def decode_event_or_skip(ledger: int, tx_hash: str, topic_xdr_list: list, value_xdr) -> RawContractEvent | None:
+    """Forward-compatible event decoder for RPC polling.
+
+    Skips unknown event types (or events whose payload cannot be decoded) with
+    a warning log instead of crashing the poll batch when a newer contract
+    introduces new events or shapes. Known events with extra trailing topics or
+    extra data-map fields are decoded normally.
+    """
+    try:
+        event_type = _decode_topic0(topic_xdr_list)
+    except Exception:  # noqa: BLE001 - malformed topic XDR must not abort the batch
+        logger.warning("Skipping contract event with undecodable topic at ledger %d (tx %s)", ledger, tx_hash)
+        return None
+
+    if event_type not in KNOWN_CONTRACT_EVENTS:
+        logger.warning("Skipping unknown contract event %r at ledger %d (tx %s)", event_type, ledger, tx_hash)
+        return None
+
+    try:
+        return decode_raw_event(ledger, tx_hash, topic_xdr_list, value_xdr)
+    except Exception:  # noqa: BLE001 - unexpected payload shape must not abort the batch
+        logger.warning(
+            "Skipping contract event %r with unsupported payload at ledger %d (tx %s)",
+            event_type,
+            ledger,
+            tx_hash,
+        )
+        return None
+
+
 def _decode_topic0(topic_xdr_list: list) -> str:
     if not topic_xdr_list:
         return ""
@@ -522,10 +578,12 @@ def _decode_event_value(value_xdr) -> dict:
 
 
 def _json_native(value):
-    """scval.to_native output with Address objects flattened to their
-    G.../C... strings, recursively, so the result is JSON-serializable."""
+    """scval.to_native output with Address and bytes objects flattened to
+    JSON-serializable strings, recursively, so the result can be stored as-is."""
     if isinstance(value, Address):
         return value.address
+    if isinstance(value, bytes):
+        return value.hex()
     if isinstance(value, dict):
         return {str(k): _json_native(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):

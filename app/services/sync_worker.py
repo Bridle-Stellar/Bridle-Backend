@@ -22,6 +22,7 @@ from app.models import ContractEvent, PaymentStatus, RejectionReason, SyncCursor
 from app.services.soroban_client import (
     EVENT_SPEND_APPROVED,
     EVENT_SPEND_REJECTED,
+    KNOWN_CONTRACT_EVENTS,
     RawContractEvent,
     SorobanCallError,
     SorobanContractClient,
@@ -97,6 +98,15 @@ class SyncWorker:
 
 
 async def _ingest_event(db, event: RawContractEvent) -> None:
+    if event.event_type not in KNOWN_CONTRACT_EVENTS:
+        logger.warning(
+            "Skipping unknown contract event %r at ledger %d (tx %s)",
+            event.event_type,
+            event.ledger,
+            event.tx_hash,
+        )
+        return
+
     db.add(
         ContractEvent(
             ledger=event.ledger,
@@ -132,10 +142,10 @@ async def _ingest_spend_event(db, event: RawContractEvent) -> None:
     if existing is not None:
         return
 
-    topics = event.topic.split(".")  # event_name.agent.destination, per soroban_client._decode_topic
-    if len(topics) != 3:
-        raise SorobanCallError(f"{event.event_type} should have 3 topics, got {event.topic!r}")
-    _, agent, destination = topics
+    topics = event.topic.split(".")  # event_name.agent.destination[...], per soroban_client._decode_topic
+    if len(topics) < 3:
+        raise SorobanCallError(f"{event.event_type} should have at least 3 topics, got {event.topic!r}")
+    _, agent, destination = topics[:3]
 
     approved = event.event_type == EVENT_SPEND_APPROVED
     if approved:
