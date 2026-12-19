@@ -62,7 +62,13 @@ In scope, roughly in order of how much we care:
 - **Relayer key exposure** through logs, error messages, API responses,
   or config handling.
 - **The policy write proxy** (`/policy/*`) building a transaction that
-  does something other than what its `description` says.
+  does something other than what its `description` says, or signing a
+  policy transaction server-side. The backend holds **no owner secret key**
+  in configuration (`app/config.py` defines no owner secret setting) and
+  every `/policy/*` write endpoint returns an **unsigned** XDR
+  `TransactionEnvelope` (`signatures == []`) with the owner (or pending
+  owner) as source account for external wallet signing. This invariant is
+  pinned in `tests/test_policy_write_api.py`.
 - **The SDK** (`sdk/bridle_sdk`) leaking the agent's secret key or
   signing something other than what it was asked to pay.
 
