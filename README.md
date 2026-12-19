@@ -273,6 +273,9 @@ testing against the contract).
 **Tuning:** lower the interval for a shorter window where an out-of-band
 spend is missing from the dashboard, at the cost of more RPC calls;
 raise it if you're hitting RPC rate limits. 5s is a reasonable starting
+point. On consecutive RPC errors, the worker logs the failure (without
+crashing) and applies exponential backoff (`interval * 2^failures`, capped at
+300s), resetting to the base interval on the first successful poll.
 point for testnet development. Disable it entirely (`SYNC_WORKER_ENABLED=false`)
 for tests or single-shot scripts — this is also what the test suite does.
 

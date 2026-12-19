@@ -13,8 +13,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.database import session_scope
@@ -30,13 +33,27 @@ from app.services.soroban_client import (
 
 logger = logging.getLogger("bridle.sync_worker")
 
+DEFAULT_MAX_BACKOFF_SECONDS = 300.0
+
 
 class SyncWorker:
-    def __init__(self, client: SorobanContractClient, settings: Settings):
+    def __init__(
+        self,
+        client: SorobanContractClient,
+        settings: Settings,
+        *,
+        max_backoff_seconds: float = DEFAULT_MAX_BACKOFF_SECONDS,
+        wait_fn: Callable[[float], Awaitable[None]] | None = None,
+        session_provider: Callable[[], AbstractAsyncContextManager[AsyncSession]] | None = None,
+    ):
         self._client = client
         self._settings = settings
+        self._max_backoff_seconds = max(max_backoff_seconds, settings.sync_poll_interval_seconds)
+        self._wait_fn = wait_fn
+        self._session_provider = session_provider or session_scope
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
+        self._consecutive_failures = 0
 
     def start(self) -> None:
         if self._task is not None:
@@ -48,24 +65,45 @@ class SyncWorker:
         if self._task is not None:
             await self._task
 
+    def _next_delay_seconds(self) -> float:
+        base = self._settings.sync_poll_interval_seconds
+        if self._consecutive_failures <= 0:
+            return base
+        return float(min(base * (2**self._consecutive_failures), self._max_backoff_seconds))
+
+    async def _wait(self, delay_seconds: float) -> None:
+        if self._wait_fn is not None:
+            await self._wait_fn(delay_seconds)
+            return
+        try:
+            await asyncio.wait_for(self._stop_event.wait(), timeout=delay_seconds)
+        except TimeoutError:
+            pass
+
     async def _run_loop(self) -> None:
         logger.info("Sync worker starting (poll interval=%.1fs)", self._settings.sync_poll_interval_seconds)
         while not self._stop_event.is_set():
             try:
                 await self.run_once()
+                self._consecutive_failures = 0
             except Exception:  # noqa: BLE001 - a single bad poll must not kill the worker
-                logger.exception("Sync worker iteration failed; will retry next interval")
+                self._consecutive_failures += 1
+                delay = self._next_delay_seconds()
+                logger.exception(
+                    "Sync worker iteration failed (%d consecutive failure(s)); backing off %.1fs",
+                    self._consecutive_failures,
+                    delay,
+                )
+                await self._wait(delay)
+                continue
 
-            try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=self._settings.sync_poll_interval_seconds)
-            except TimeoutError:
-                pass
+            await self._wait(self._next_delay_seconds())
 
     async def run_once(self) -> int:
         """Runs a single poll iteration. Returns the number of events ingested.
         Exposed separately from _run_loop so tests and manual scripts can
         trigger exactly one pass without spinning up the background task."""
-        async with session_scope() as db:
+        async with self._session_provider() as db:
             cursor = await db.get(SyncCursor, "default")
             if cursor is None:
                 # First run ever: start from the current ledger rather than
@@ -82,7 +120,7 @@ class SyncWorker:
         if not events:
             return 0
 
-        async with session_scope() as db:
+        async with self._session_provider() as db:
             for event in events:
                 await _ingest_event(db, event)
             cursor = await db.get(SyncCursor, "default")
