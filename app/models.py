@@ -11,7 +11,7 @@ import enum
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Enum, Float, Index, String, Text
+from sqlalchemy import DateTime, Enum, Float, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -85,6 +85,7 @@ class Transaction(Base):
     __table_args__ = (
         Index("ix_transactions_status_created_at", "status", "created_at"),
         Index("ix_transactions_destination_created_at", "destination", "created_at"),
+        UniqueConstraint("contract_tx_hash", name="uq_transactions_contract_tx_hash"),
     )
 
 
@@ -99,11 +100,14 @@ class ContractEvent(Base):
     __tablename__ = "contract_events"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    tx_hash: Mapped[str] = mapped_column(String(64))
     ledger: Mapped[int] = mapped_column(index=True)
     event_type: Mapped[str] = mapped_column(String(64), index=True)
     topic: Mapped[str] = mapped_column(String(256))
     data: Mapped[str] = mapped_column(Text)  # JSON-encoded event payload
     ingested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (UniqueConstraint("tx_hash", "ledger", "event_type", "topic", name="uq_contract_events_source"),)
 
 
 class SyncCursor(Base):
