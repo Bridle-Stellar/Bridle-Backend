@@ -23,6 +23,8 @@ from app.services.policy_cache import PolicyStateCache
 from app.services.soroban_client import SorobanContractClient
 from app.services.sync_worker import SyncWorker
 
+import utils.transport
+import utils.session
 _settings = get_settings()
 configure_logging(_settings.log_level, _settings.log_format)
 logger = logging.getLogger("bridle.main")
