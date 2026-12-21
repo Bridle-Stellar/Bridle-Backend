@@ -118,6 +118,12 @@ an issue first. Docs fixes and typos can go straight to a PR.
 - CI must be green. A maintainer reviews every PR; changes to the relay
   flow, signing, or the decoders need extra review time.
 
+## Releases
+
+Releases are manual and require maintainer approval. See
+[docs/RELEASING.md](docs/RELEASING.md) for the full Backend and `bridle-sdk`
+release checklist, including TestPyPI dry-run instructions.
+
 ## Security issues
 
 Don't open a public issue for a vulnerability. See [SECURITY.md](SECURITY.md).
