@@ -133,9 +133,9 @@ async def _ingest_spend_event(db, event: RawContractEvent) -> None:
         return
 
     topics = event.topic.split(".")  # event_name.agent.destination, per soroban_client._decode_topic
-    if len(topics) != 3:
-        raise SorobanCallError(f"{event.event_type} should have 3 topics, got {event.topic!r}")
-    _, agent, destination = topics
+    if len(topics) < 3:
+        raise SorobanCallError(f"{event.event_type} should have at least 3 topics, got {event.topic!r}")
+    _, agent, destination = topics[:3]
 
     approved = event.event_type == EVENT_SPEND_APPROVED
     if approved:
