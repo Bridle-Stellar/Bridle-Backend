@@ -16,10 +16,9 @@ GitHub Actions.
 
 The backend lock files, `requirements.lock` and
 `requirements-dev.lock`, are generated from `requirements.txt` and
-`requirements-dev.txt`; never edit them by hand. When `requirements.txt`
-changes, regenerate `requirements.lock`; when `requirements-dev.txt` changes,
-regenerate `requirements-dev.lock` using the `uv pip compile` commands in the
-[README's Dependencies section](../README.md#dependencies).
+`requirements-dev.txt`; never edit them by hand. After changing either
+requirements input file, regenerate both lock files using the two `uv pip
+compile` commands in the [README's Dependencies section](../README.md#dependencies).
 Preserve hash pinning and the generated-file comments.
 
 The `/sdk` target has its own dependency declarations and CI tests; review
