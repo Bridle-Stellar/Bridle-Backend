@@ -118,6 +118,11 @@ an issue first. Docs fixes and typos can go straight to a PR.
 - CI must be green. A maintainer reviews every PR; changes to the relay
   flow, signing, or the decoders need extra review time.
 
+## Dependency updates
+
+See [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) for the dependency update,
+lock regeneration, and review policy.
+
 ## Security issues
 
 Don't open a public issue for a vulnerability. See [SECURITY.md](SECURITY.md).
