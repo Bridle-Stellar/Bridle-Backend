@@ -101,6 +101,7 @@ class FakeSorobanClient:
     policy: PolicyState
     authorize: bool = True
     authorization_reason: str | None = None
+    spend_result_meta_xdr: str | None = None
     spend_calls: list[str] = field(default_factory=list)
     transfer_calls: list[str] = field(default_factory=list)
 
@@ -181,6 +182,16 @@ class FakeSorobanClient:
 
     async def submit_check_and_record_spend(self, signed_entry_xdr: str) -> SpendAuthorization:
         self.spend_calls.append(signed_entry_xdr)
+        if self.spend_result_meta_xdr is not None:
+            from app.services.soroban_client import _parse_spend_outcome
+
+            outcome = _parse_spend_outcome(self.spend_result_meta_xdr)
+            if not outcome.approved:
+                return SpendAuthorization(
+                    authorized=False,
+                    tx_hash=f"spendhash{len(self.spend_calls)}",
+                    reason=f"Rejected by the policy contract: {outcome.reason}",
+                )
         if not self.authorize:
             return SpendAuthorization(authorized=False, tx_hash="", reason=self.authorization_reason or "denied on-chain")
 
