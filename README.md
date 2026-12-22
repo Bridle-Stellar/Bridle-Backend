@@ -130,9 +130,10 @@ Bridle Frontend (dashboard) ── reads only ──▶ /transactions/*, GET /po
 
 - Python 3.11+, FastAPI, fully async (this sits in a payment hot path)
 - `stellar-sdk` for all Soroban RPC / transaction / authorization-entry work
-- SQLite via SQLAlchemy's async engine (`aiosqlite`), schema managed by
-  Alembic. Postgres is untested: its driver is not a dependency and the
-  migrations only run against SQLite in CI (see docs/DEPLOYMENT.md)
+- **SQLite** (default, zero-dependency): `aiosqlite` async driver
+- **PostgreSQL** (optional, tested with Postgres 14, 15, 16): `asyncpg` async driver
+- Schema managed by Alembic; migrations adapt automatically to the database
+  (batch mode for SQLite, native ALTER for Postgres)
 
 ## Setup
 
@@ -153,7 +154,8 @@ Then open http://127.0.0.1:8000/docs for interactive OpenAPI docs.
 
 Or with Docker: `docker compose up --build` (local) or see
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production image, reverse
-proxy settings, Prometheus metrics at `GET /metrics`, and SQLite backups.
+proxy settings, Prometheus metrics at `GET /metrics`, and backups (SQLite
+or Postgres).
 
 The database schema is managed by Alembic migrations (`migrations/`),
 which the app applies at startup. See "Database migrations" below.

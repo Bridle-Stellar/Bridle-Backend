@@ -34,16 +34,62 @@ jobs:
         run: ruff format --check .
       - name: Type check
         run: mypy
-      - name: Migrations match the models
+      - name: Migrations match the models (SQLite)
         # Fails if a model changed without a matching Alembic revision.
         env:
-          DATABASE_URL: sqlite+aiosqlite:///./ci-migrations.db
+          DATABASE_URL: sqlite+aiosqlite:///./ci-migrations-sqlite.db
         run: |
           alembic upgrade head
           alembic check
       - name: Test with coverage
         # Sync worker off and no relayer key: tests never touch a real network.
         env:
+          SYNC_WORKER_ENABLED: "false"
+        run: pytest --cov --cov-report=term
+
+  backend-postgres:
+    name: backend-postgres (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: bridle_test
+          POSTGRES_USER: bridle
+          POSTGRES_PASSWORD: bridle
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --require-hashes -r requirements-dev.lock
+          pip install --no-deps -e sdk/
+      - name: Migrations match the models (Postgres)
+        # Fails if a model changed without a matching Alembic revision.
+        env:
+          DATABASE_URL: postgresql+asyncpg://bridle:bridle@localhost:5432/bridle_test
+        run: |
+          alembic upgrade head
+          alembic check
+      - name: Test with coverage (Postgres)
+        env:
+          DATABASE_URL: postgresql+asyncpg://bridle:bridle@localhost:5432/bridle_test
           SYNC_WORKER_ENABLED: "false"
         run: pytest --cov --cov-report=term
 

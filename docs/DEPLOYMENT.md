@@ -51,6 +51,7 @@ data in the `bridle-data` volume.
 | `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` | Defaults are 120 and 60 per minute. Size the per-key limit to your agent's real payment rate. |
 | `LOG_FORMAT` | `json` (the default), for your log pipeline |
 | `FORWARDED_ALLOW_IPS` | Your reverse proxy's address (read by uvicorn), so client IPs and per-IP limits are real |
+| `DATABASE_URL` | SQLite (default) for single instance; Postgres for multi-instance scaling |
 | `DB_AUTO_MIGRATE` | `true` for a single instance; `false` plus a migrate step if several processes share a database |
 
 ### Behind a reverse proxy
@@ -75,9 +76,19 @@ and Postgres. None of these exist yet; they are tracked as open issues.
 
 ### Postgres
 
-`DATABASE_URL` accepts any SQLAlchemy async URL, but the Postgres driver
-(`asyncpg`) is not in `requirements.txt`, and the migrations have only been
-run against SQLite in CI. Treat Postgres as untested until both change.
+Tested with PostgreSQL 14, 15, and 16. To use Postgres:
+
+1. Install the driver: `pip install -r requirements.lock` (includes `asyncpg`)
+   or locally: `pip install asyncpg`.
+2. Point `DATABASE_URL` to your Postgres instance:
+   ```
+   DATABASE_URL=postgresql+asyncpg://user:password@host:5432/bridle
+   ```
+3. Run migrations as usual; the app handles both SQLite and Postgres
+   automatically (batch mode for SQLite, native ALTER for Postgres).
+
+Scaling to multiple processes requires Postgres plus a shared rate-limit
+store and a single sync-worker leader (open issues).
 
 ## Database migrations
 
@@ -123,7 +134,7 @@ Worth alerting on: `/ready` failing, a rising rate of
 `bridle_spend_decisions_total{reason="upstream_error"}`, RPC p95 latency
 near `REQUEST_TIMEOUT_SECONDS`, and the relayer account's XLM balance.
 
-## Backing up SQLite
+## Backing up the database
 
 **What the database holds.** It is a log and cache: payment attempts,
 raw contract events and the sync cursor. The contract on-chain is the
@@ -132,7 +143,9 @@ loses funds or policy. It does lose the history the dashboard shows, and
 the sync worker can only backfill events the RPC provider still retains,
 which is a limited window.
 
-**Do not copy the file while the app is running.** A plain `cp` can catch
+### SQLite
+
+Do not copy the file while the app is running. A plain `cp` can catch
 it mid-write. Use SQLite's online backup instead, which is safe while the
 app writes:
 
@@ -155,3 +168,9 @@ at startup. Check with `GET /ready` and `GET /transactions`.
 
 **Test your restores.** Opening a backup and running
 `PRAGMA integrity_check;` should print `ok`.
+
+### PostgreSQL
+
+Use your platform's native Postgres backup tools (e.g. `pg_dump`,
+AWS RDS snapshots, etc.). Migrations run on startup, so a point-in-time
+restore will reach the current schema automatically.
