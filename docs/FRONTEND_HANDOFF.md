@@ -89,10 +89,11 @@ by it. You may send your own `X-Request-ID` (1-128 letters, digits, `.`,
 ## CORS
 
 - Allowed origins: `CORS_ALLOW_ORIGINS`, comma-separated. The default is
-  `*`; production deployments should set the dashboard's exact origin
-  (docs/DEPLOYMENT.md).
+  empty (no cross-origin requests allowed); set your dashboard's exact
+  origin(s) (see `docs/DEPLOYMENT.md`). `*` is refused in `production` and
+  cannot be combined with `CORS_ALLOW_CREDENTIALS=true`.
 - All methods and request headers are allowed, so `X-API-Key` works from
   the browser.
 - Exposed response headers: `X-Request-ID` and `Retry-After`. Your code can
   read both.
-- Credentials (cookies) are not used and not allowed.
+- Credentials (cookies) are disabled by default (`CORS_ALLOW_CREDENTIALS=false`).

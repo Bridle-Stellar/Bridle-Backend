@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.database import init_db
 from app.logging_config import REQUEST_ID_HEADER, configure_logging, request_context_middleware
 from app.routers import health, metrics, policy, relay, transactions, x402
@@ -66,16 +66,22 @@ app = FastAPI(
 
 app.state.rate_limiters = RateLimiters(_settings)
 
+def configure_cors(application: FastAPI, settings: Settings) -> None:
+    """Attach CORSMiddleware using validated origins and credentials settings."""
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins_list,
+        allow_credentials=settings.cors_allow_credentials,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=[REQUEST_ID_HEADER, "Retry-After"],
+    )
+
+
 # Registered before CORS so CORS is the outermost layer and its headers are
 # also on 401/429 responses.
 app.middleware("http")(request_context_middleware)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_settings.cors_origins_list,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=[REQUEST_ID_HEADER, "Retry-After"],
-)
+configure_cors(app, _settings)
 
 # Order matters: the per-IP limit runs before the key check, so guessing
 # keys is rate limited too.
