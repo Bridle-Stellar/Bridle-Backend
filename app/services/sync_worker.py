@@ -150,7 +150,7 @@ async def _ingest_spend_event(db, event: RawContractEvent) -> None:
             agent=agent,
             destination=destination,
             token=event.data["token"],
-            amount=float(event.data["amount"]),
+            amount=int(event.data["amount"]),
             status=PaymentStatus.APPROVED if approved else PaymentStatus.REJECTED,
             rejection_reason=reason,
             detail=detail,

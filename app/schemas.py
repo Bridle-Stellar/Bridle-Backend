@@ -8,7 +8,7 @@ field descriptions here are user-facing documentation, not just comments.
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models import PaymentStatus, RejectionReason
 
@@ -152,7 +152,7 @@ class TransactionOut(BaseModel):
     agent: str | None
     destination: str
     token: str
-    amount: float
+    amount: str = Field(description="Amount in the token's smallest unit, as a decimal string (exact).")
     status: PaymentStatus
     rejection_reason: RejectionReason | None
     detail: str | None
@@ -162,6 +162,15 @@ class TransactionOut(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _amount_as_string(cls, value):
+        # Stored as exact integer (stroops). Serialize as string to avoid
+        # JSON float precision loss for values > 2^53.
+        if value is None:
+            return value
+        return str(int(value))
 
 
 class Page(BaseModel):
@@ -181,14 +190,14 @@ class SpendSummary(BaseModel):
     period_start: datetime = Field(description="Start of the current UTC day.")
     period_end: datetime = Field(description="End of the current UTC day.")
     token: str
-    total_spent: float = Field(description="spent_today, per the contract's get_spend_status().")
-    cap: float = Field(description="daily_cap, per the contract's get_policy().")
-    remaining: float = Field(description="remaining_today, per the contract's get_spend_status().")
+    total_spent: str = Field(description="spent_today, per the contract's get_spend_status(), as a decimal string (exact).")
+    cap: str = Field(description="daily_cap, per the contract's get_policy(), as a decimal string (exact).")
+    remaining: str = Field(description="remaining_today, per the contract's get_spend_status(), as a decimal string (exact).")
 
 
 class DestinationSpend(BaseModel):
     destination: str
-    total_spent: float
+    total_spent: str = Field(description="Total approved spend to this destination, as a decimal string (exact).")
     payment_count: int
 
 
@@ -196,7 +205,7 @@ class StatsBucket(BaseModel):
     period_start: datetime
     approved_count: int
     rejected_count: int
-    approved_amount: float
+    approved_amount: str = Field(description="Sum of approved amounts in this bucket, as a decimal string (exact).")
 
 
 class StatsResponse(BaseModel):

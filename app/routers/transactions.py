@@ -82,16 +82,16 @@ async def spend_summary(
     # spent_today/daily_cap come straight from the contract's
     # get_spend_status()/get_policy() — the chain is authoritative here,
     # same as everywhere else in this backend.
-    total_spent = float(policy.spent_today)
+    total_spent = policy.spent_today
     remaining = max(policy.daily_cap - policy.spent_today, 0)
 
     return SpendSummary(
         period_start=period_start,
         period_end=period_end,
         token=policy.token,
-        total_spent=total_spent,
-        cap=float(policy.daily_cap),
-        remaining=float(remaining),
+        total_spent=str(total_spent),
+        cap=str(policy.daily_cap),
+        remaining=str(remaining),
     )
 
 
@@ -121,7 +121,8 @@ async def stats(
     )
     by_dest_rows = (await db.execute(by_dest_stmt)).all()
     by_destination = [
-        DestinationSpend(destination=row.destination, total_spent=float(row.total), payment_count=row.payment_count) for row in by_dest_rows
+        DestinationSpend(destination=row.destination, total_spent=str(int(row.total)), payment_count=row.payment_count)
+        for row in by_dest_rows
     ]
 
     rows = (await db.execute(select(Transaction).where(*filters))).scalars().all()
@@ -166,13 +167,13 @@ def _current_utc_day() -> tuple[datetime, datetime]:
 
 
 def _bucket_by_time(rows: Sequence[Transaction], bucket: str) -> list[StatsBucket]:
-    buckets: dict[datetime, dict[str, float | int]] = {}
+    buckets: dict[datetime, dict[str, int]] = {}
     for tx in rows:
         key = _floor_to_bucket(tx.created_at, bucket)
-        entry = buckets.setdefault(key, {"approved_count": 0, "rejected_count": 0, "approved_amount": 0.0})
+        entry = buckets.setdefault(key, {"approved_count": 0, "rejected_count": 0, "approved_amount": 0})
         if tx.status == PaymentStatus.APPROVED:
             entry["approved_count"] += 1
-            entry["approved_amount"] += tx.amount
+            entry["approved_amount"] += int(tx.amount)
         else:
             entry["rejected_count"] += 1
 
@@ -181,7 +182,7 @@ def _bucket_by_time(rows: Sequence[Transaction], bucket: str) -> list[StatsBucke
             period_start=key,
             approved_count=int(entry["approved_count"]),
             rejected_count=int(entry["rejected_count"]),
-            approved_amount=entry["approved_amount"],
+            approved_amount=str(entry["approved_amount"]),
         )
         for key, entry in sorted(buckets.items())
     ]

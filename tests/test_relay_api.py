@@ -56,6 +56,9 @@ async def test_approved_payment_end_to_end(client, fake_client):
     assert len(fake_client.spend_calls) == 1
     assert len(fake_client.transfer_calls) == 1
 
+    # amount echoed back as the decimal string the client sent (exact).
+    assert body["amount"] == "1000000"
+
 
 async def test_prepare_rejects_by_local_precheck_before_touching_chain(client, fake_client):
     response = await _prepare(client, destination=OTHER)

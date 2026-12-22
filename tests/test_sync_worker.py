@@ -33,6 +33,7 @@ async def test_backfills_approved_spend(session_factory):
     assert tx.destination == real.MERCHANT
     assert tx.token == real.TOKEN
     assert tx.amount == 500_000_000
+    assert isinstance(tx.amount, int)
     assert tx.rejection_reason is None
     assert tx.contract_tx_hash == real.EVENT_SPEND_APPROVED[1]
     assert tx.source == "sync"

@@ -10,11 +10,48 @@ to read.
 import enum
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
-from sqlalchemy import DateTime, Enum, Float, Index, String, Text
+from sqlalchemy import DateTime, Enum, Index, Numeric, String, Text, TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+
+
+class StroopAmount(TypeDecorator):
+    """Exact integer token amount (stroops/smallest unit).
+
+    Stored as Numeric(38, 0) so values above 2^53 keep full precision on all
+    backends. Binds/returns as Python int (never float) to avoid JS/SQLite
+    float rounding.
+    """
+
+    impl = Numeric(38, 0)
+    cache_ok = True
+
+    def bind_processor(self, dialect):
+        # Bypass Numeric's default processor which can route through float and
+        # lose precision for integers > 2^53 (notably on SQLite).
+        def process(value):
+            if value is None:
+                return None
+            if isinstance(value, float):
+                raise TypeError("amount must be an integer, not float")
+            return int(value)
+
+        return process
+
+    def result_processor(self, dialect, coltype):
+        def process(value):
+            if value is None:
+                return None
+            # value may be int (sqlite) or Decimal (postgres numeric).
+            if isinstance(value, float):
+                # Should not happen given bind_processor, but avoid silent loss.
+                return int(Decimal(str(value)))
+            return int(value)
+
+        return process
 
 
 def _uuid() -> str:
@@ -65,7 +102,7 @@ class Transaction(Base):
     agent: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     destination: Mapped[str] = mapped_column(String(64), index=True)
     token: Mapped[str] = mapped_column(String(64), index=True)
-    amount: Mapped[float] = mapped_column(Float)
+    amount: Mapped[int] = mapped_column(StroopAmount)
 
     status: Mapped[PaymentStatus] = mapped_column(Enum(PaymentStatus), index=True)
     rejection_reason: Mapped[str | None] = mapped_column(Enum(RejectionReason), nullable=True)

@@ -296,7 +296,7 @@ async def _log(
         agent=agent,
         destination=destination,
         token=token,
-        amount=float(amount),
+        amount=int(amount),
         status=status,
         rejection_reason=reason,
         detail=detail,
