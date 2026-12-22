@@ -110,6 +110,39 @@ def test_match_api_key():
     assert match_api_key("b", []) is None
 
 
+def test_match_api_key_uses_constant_time_comparison(monkeypatch):
+    """Verify that match_api_key uses hmac.compare_digest for timing-safe comparison.
+    This ensures the comparison takes the same time whether or not, and wherever,
+    a digest matches, preventing timing attacks."""
+    import hmac
+
+    compare_digest_calls = []
+    original_compare_digest = hmac.compare_digest
+
+    def tracked_compare_digest(a, b):
+        compare_digest_calls.append((a, b))
+        return original_compare_digest(a, b)
+
+    monkeypatch.setattr(hmac, "compare_digest", tracked_compare_digest)
+
+    digests = [hash_api_key("a"), hash_api_key("b"), hash_api_key("c")]
+
+    # Test match found
+    compare_digest_calls.clear()
+    result = match_api_key("b", digests)
+    assert result == digests[1]
+    # Verify hmac.compare_digest was called for each digest
+    assert len(compare_digest_calls) == 3
+    # Verify it checks all digests even after finding a match (constant time)
+
+    # Test no match
+    compare_digest_calls.clear()
+    result = match_api_key("x", digests)
+    assert result is None
+    # Verify hmac.compare_digest was called for each digest
+    assert len(compare_digest_calls) == 3
+
+
 # -- rate limiting --------------------------------------------------------------------
 
 
