@@ -214,6 +214,7 @@ Notable ones:
 | `BRIDLE_ENV` | `development` (default), `test` or `production`; production refuses `BRIDLE_AUTH_DISABLED` |
 | `BRIDLE_AUTH_DISABLED` | Development only: skip API key checks (logged as a warning) |
 | `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` / `RATE_LIMIT_WINDOW_SECONDS` | Request limits (defaults 120 per IP and 60 per key, per 60s) |
+| `MAX_REQUEST_BODY_BYTES` | Maximum allowed HTTP request body size in bytes (default `1048576` / 1 MiB; larger bodies return 413) |
 | `LOG_FORMAT` / `LOG_LEVEL` | `json` (default) or `text`; root log level |
 
 ## Authentication and rate limits
