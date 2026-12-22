@@ -25,6 +25,7 @@ from stellar_sdk import xdr as stellar_xdr
 from stellar_sdk.auth import authorize_entry
 
 from bridle_sdk.exceptions import BridleVerificationError
+from bridle_sdk.models import X402Payment
 
 X402_VERSION = 2
 HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED"
@@ -53,18 +54,6 @@ class X402PaymentFailed(Exception):
         self.status_code = status_code
         self.settlement = settlement
         self.transaction_id = transaction_id
-
-
-@dataclass
-class X402Payment:
-    """What paying cost and where it is recorded."""
-
-    requirement: dict
-    transaction_id: str  # Bridle log row
-    contract_tx_hash: str | None  # on-chain check_and_record_spend
-    settlement: dict | None = None  # decoded PAYMENT-RESPONSE, if the server sent one
-    spent_today: float | None = None
-    remaining_today: float | None = None
 
 
 @dataclass

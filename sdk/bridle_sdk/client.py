@@ -40,22 +40,10 @@ from stellar_sdk.auth import authorize_entry
 
 from bridle_sdk import x402
 from bridle_sdk.exceptions import BridleAuthError, BridleRateLimited, BridleRejected, BridleUpstreamError, BridleVerificationError
+from bridle_sdk.models import PaymentResult
 from bridle_sdk.x402 import FetchResult
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
-
-
-@dataclass
-class PaymentResult:
-    status: str
-    transaction_id: str
-    destination: str
-    amount: str
-    token: str
-    payment_tx_hash: str | None = None
-    contract_tx_hash: str | None = None
-    spent_today: float | None = None
-    remaining_today: float | None = None
 
 
 class BridleClient:
@@ -335,17 +323,7 @@ class BridleClient:
             raise BridleUpstreamError(f"Bridle relay returned {response.status_code} from /relay/submit: {response.text}")
 
         data = response.json()
-        return PaymentResult(
-            status=data["status"],
-            transaction_id=data["transaction_id"],
-            destination=data["destination"],
-            amount=data["amount"],
-            token=data["token"],
-            payment_tx_hash=data.get("payment_tx_hash"),
-            contract_tx_hash=data.get("contract_tx_hash"),
-            spent_today=data.get("spent_today"),
-            remaining_today=data.get("remaining_today"),
-        )
+        return PaymentResult.model_validate(data)
 
     @staticmethod
     def _raise_rejection(response: httpx.Response) -> None:
