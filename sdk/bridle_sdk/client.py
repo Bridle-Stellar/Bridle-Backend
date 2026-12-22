@@ -39,6 +39,7 @@ from stellar_sdk import xdr as stellar_xdr
 from stellar_sdk.auth import authorize_entry
 
 from bridle_sdk import x402
+from bridle_sdk._ssrf import SSRFBlockedError, validate_url_not_ssrf
 from bridle_sdk.exceptions import BridleAuthError, BridleRateLimited, BridleRejected, BridleUpstreamError, BridleVerificationError
 from bridle_sdk.x402 import FetchResult
 
@@ -201,12 +202,20 @@ class BridleClient:
         rejection raises BridleRejected and nothing is paid. `max_amount`
         (smallest units) refuses larger demands before asking Bridle.
 
+        SSRF Protection: The resolved IP is checked after DNS resolution to
+        ensure it is not in a private range (RFC 1918), link-local range
+        (RFC 3927), IPv6 special addresses (RFC 4291), or the AWS metadata
+        endpoint (169.254.169.254). Redirects are also validated.
+
         Requires `network_passphrase` on the client. The Bridle API key is
         only ever sent to the relay, never to `url`."""
+        self._validate_ssrf(url)
         network = self._x402_network()
         with httpx.Client(timeout=self._timeout) as api, httpx.Client(timeout=self._timeout, headers=self._headers) as relay:
             first = api.request(method, url, headers=headers, content=content, json=json)
             if first.status_code != 402:
+                # Validate redirects (httpx follows them by default if follow_redirects=True, but we use default=False)
+                self._validate_ssrf(str(first.url))
                 return FetchResult(response=first)
             required, requirement = self._x402_requirement(first, network, max_amount)
             prepared = self._handle_x402(relay.post(f"{self._base_url}/relay/x402/prepare", json=self._x402_prepare_body(requirement, url)))
@@ -216,6 +225,8 @@ class BridleClient:
             paid = api.request(
                 method, url, headers={**(headers or {}), x402.HEADER_PAYMENT_SIGNATURE: payment_header}, content=content, json=json
             )
+            # Validate the final response URL after payment
+            self._validate_ssrf(str(paid.url))
             return self._x402_result(paid, requirement, approval)
 
     async def fetch_async(
@@ -229,6 +240,7 @@ class BridleClient:
         max_amount: int | None = None,
     ) -> FetchResult:
         """Async variant of fetch()."""
+        self._validate_ssrf(url)
         network = self._x402_network()
         async with (
             httpx.AsyncClient(timeout=self._timeout) as api,
@@ -236,6 +248,7 @@ class BridleClient:
         ):
             first = await api.request(method, url, headers=headers, content=content, json=json)
             if first.status_code != 402:
+                self._validate_ssrf(str(first.url))
                 return FetchResult(response=first)
             required, requirement = self._x402_requirement(first, network, max_amount)
             prepared = self._handle_x402(
@@ -247,12 +260,32 @@ class BridleClient:
             paid = await api.request(
                 method, url, headers={**(headers or {}), x402.HEADER_PAYMENT_SIGNATURE: payment_header}, content=content, json=json
             )
+            self._validate_ssrf(str(paid.url))
             return self._x402_result(paid, requirement, approval)
 
     def _x402_network(self) -> str:
         if self._network_passphrase is None:
             raise x402.X402Error("fetch() needs BridleClient(network_passphrase=...) to know which x402 network to pay on.")
         return x402.network_for(self._network_passphrase)
+
+    @staticmethod
+    def _validate_ssrf(url: str) -> None:
+        """Validate that the URL does not resolve to a private/loopback/metadata IP."""
+        try:
+            # Extract hostname from URL
+            # httpx.URL handles scheme and port correctly
+            parsed = httpx.URL(url)
+            hostname = parsed.host
+            if not hostname:
+                raise x402.X402Error(f"Could not parse hostname from URL {url!r}")
+            validate_url_not_ssrf(hostname)
+        except SSRFBlockedError as exc:
+            raise x402.X402Error(str(exc)) from exc
+        except x402.X402Error:
+            raise
+        except Exception as exc:
+            # DNS failures or parsing issues are not SSRF issues; wrap and re-raise
+            raise x402.X402Error(f"Could not validate URL {url!r}: {exc}") from exc
 
     @staticmethod
     def _x402_requirement(response: httpx.Response, network: str, max_amount: int | None) -> tuple[dict, dict]:
