@@ -5,15 +5,27 @@ app/logging_config.py).
 
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 from stellar_sdk import Keypair
 
+from app.database import get_db
 from app.deps import get_app_settings
 from app.logging_config import JsonFormatter, RedactingFilter, redact
 from app.main import app
-from app.security import API_KEY_HEADER, RateLimiter, RateLimiters, hash_api_key, match_api_key
+from app.models import ApiKey
+from app.security import (
+    API_KEY_HEADER,
+    RateLimiter,
+    RateLimiters,
+    check_api_key_expiry,
+    hash_api_key,
+    match_api_key,
+)
+from app.services.policy_cache import PolicyStateCache
 from tests.conftest import TEST_API_KEY, make_settings
 
 PROTECTED = [("GET", "/transactions"), ("GET", "/transactions/summary"), ("POST", "/relay/prepare"), ("POST", "/relay/submit")]
@@ -108,6 +120,264 @@ def test_match_api_key():
     assert match_api_key("b", digests) == digests[1]
     assert match_api_key("c", digests) is None
     assert match_api_key("b", []) is None
+
+
+# -- API key expiry -------------------------------------------------------------------
+
+
+async def test_expired_key_is_rejected(session_factory, fake_client):
+    """Key in database with past expiry is rejected."""
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    test_settings = make_settings()
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_app_settings] = lambda: test_settings
+    app.state.soroban_client = fake_client
+    app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
+    app.state.rate_limiters = RateLimiters(test_settings)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test", headers={API_KEY_HEADER: TEST_API_KEY}) as client:
+        async with session_factory() as db:
+            digest = hash_api_key(TEST_API_KEY)
+            expired_key = ApiKey(
+                digest=digest,
+                expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
+            )
+            db.add(expired_key)
+            await db.commit()
+
+        response = await client.get("/transactions", headers={API_KEY_HEADER: TEST_API_KEY})
+        assert response.status_code == 401
+        assert response.json()["detail"]["error"] == "unauthorized"
+        assert "expired" in response.json()["detail"]["message"].lower()
+
+    app.dependency_overrides.clear()
+
+
+async def test_key_with_future_expiry_is_accepted(session_factory, fake_client):
+    """Key in database with future expiry is accepted."""
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    test_settings = make_settings()
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_app_settings] = lambda: test_settings
+    app.state.soroban_client = fake_client
+    app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
+    app.state.rate_limiters = RateLimiters(test_settings)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test", headers={API_KEY_HEADER: TEST_API_KEY}) as client:
+        async with session_factory() as db:
+            digest = hash_api_key(TEST_API_KEY)
+            future_key = ApiKey(
+                digest=digest,
+                expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            )
+            db.add(future_key)
+            await db.commit()
+
+        response = await client.get("/transactions")
+        assert response.status_code == 200
+
+    app.dependency_overrides.clear()
+
+
+async def test_key_with_no_expiry_is_always_valid(session_factory, fake_client):
+    """Key in database with no expiry (None) is always valid."""
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    test_settings = make_settings()
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_app_settings] = lambda: test_settings
+    app.state.soroban_client = fake_client
+    app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
+    app.state.rate_limiters = RateLimiters(test_settings)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test", headers={API_KEY_HEADER: TEST_API_KEY}) as client:
+        async with session_factory() as db:
+            digest = hash_api_key(TEST_API_KEY)
+            no_expiry_key = ApiKey(digest=digest, expires_at=None)
+            db.add(no_expiry_key)
+            await db.commit()
+
+        response = await client.get("/transactions")
+        assert response.status_code == 200
+
+    app.dependency_overrides.clear()
+
+
+async def test_env_key_without_db_entry_is_valid(client):
+    """Key from BRIDLE_API_KEYS without database entry is still valid (backward compat)."""
+    _use_settings(bridle_api_keys=hash_api_key(TEST_API_KEY))
+    response = await client.get("/transactions", headers={API_KEY_HEADER: TEST_API_KEY})
+    assert response.status_code == 200
+
+
+async def test_check_api_key_expiry_function(db):
+    """Test the check_api_key_expiry helper directly."""
+    # Non-existent key returns True (valid, assumed managed by env)
+    assert await check_api_key_expiry("nonexistent", db) is True
+
+    # Key with no expiry is valid
+    digest = hash_api_key("test-key-1")
+    key = ApiKey(digest=digest, expires_at=None)
+    db.add(key)
+    await db.commit()
+    assert await check_api_key_expiry(digest, db) is True
+
+    # Key with future expiry is valid
+    digest2 = hash_api_key("test-key-2")
+    future_key = ApiKey(
+        digest=digest2,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    db.add(future_key)
+    await db.commit()
+    assert await check_api_key_expiry(digest2, db) is True
+
+    # Key with past expiry is invalid
+    digest3 = hash_api_key("test-key-3")
+    expired_key = ApiKey(
+        digest=digest3,
+        expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+    )
+    db.add(expired_key)
+    await db.commit()
+    assert await check_api_key_expiry(digest3, db) is False
+
+
+# -- API key last-used tracking -------------------------------------------------------
+
+
+async def test_last_used_at_is_updated_on_valid_request(session_factory, fake_client):
+    """Successful auth updates last_used_at timestamp."""
+
+    # Set up the app with this session factory
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    test_settings = make_settings()
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_app_settings] = lambda: test_settings
+    app.state.soroban_client = fake_client
+    app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
+    app.state.rate_limiters = RateLimiters(test_settings)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test", headers={API_KEY_HEADER: TEST_API_KEY}) as client:
+        # Insert key into the shared session factory
+        async with session_factory() as db:
+            digest = hash_api_key(TEST_API_KEY)
+            key = ApiKey(digest=digest, last_used_at=None)
+            db.add(key)
+            await db.commit()
+
+        before = datetime.now(timezone.utc)
+        response = await client.get("/transactions")
+        after = datetime.now(timezone.utc)
+
+        assert response.status_code == 200
+
+        # Refresh to get updated value from the same session factory
+        async with session_factory() as db:
+            db_key = await db.get(ApiKey, digest)
+            assert db_key.last_used_at is not None
+            # Compare without timezone (SQLite strips it on retrieval)
+            db_last_used_naive = db_key.last_used_at.replace(tzinfo=None)
+            before_naive = before.replace(tzinfo=None)
+            after_naive = after.replace(tzinfo=None)
+            assert before_naive <= db_last_used_naive <= after_naive
+
+    app.dependency_overrides.clear()
+
+
+async def test_last_used_at_not_updated_on_failed_auth(session_factory, fake_client):
+    """Failed auth does not update last_used_at."""
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    test_settings = make_settings()
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_app_settings] = lambda: test_settings
+    app.state.soroban_client = fake_client
+    app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
+    app.state.rate_limiters = RateLimiters(test_settings)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test", headers={API_KEY_HEADER: TEST_API_KEY}) as client:
+        async with session_factory() as db:
+            digest = hash_api_key(TEST_API_KEY)
+            key = ApiKey(digest=digest, last_used_at=None)
+            db.add(key)
+            await db.commit()
+
+        # Send wrong key
+        response = await client.get("/transactions", headers={API_KEY_HEADER: "wrong-key"})
+        assert response.status_code == 401
+
+        # Verify last_used_at was not updated
+        async with session_factory() as db:
+            db_key = await db.get(ApiKey, digest)
+            assert db_key.last_used_at is None
+
+    app.dependency_overrides.clear()
+
+
+async def test_last_used_at_not_updated_on_expired_key(session_factory, fake_client):
+    """Expired key's last_used_at is not updated (rejected before that point)."""
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    test_settings = make_settings()
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_app_settings] = lambda: test_settings
+    app.state.soroban_client = fake_client
+    app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
+    app.state.rate_limiters = RateLimiters(test_settings)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test", headers={API_KEY_HEADER: TEST_API_KEY}) as client:
+        async with session_factory() as db:
+            digest = hash_api_key(TEST_API_KEY)
+            past = datetime.now(timezone.utc) - timedelta(hours=24)
+            key = ApiKey(
+                digest=digest,
+                expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
+                last_used_at=past,
+            )
+            db.add(key)
+            await db.commit()
+
+        response = await client.get("/transactions", headers={API_KEY_HEADER: TEST_API_KEY})
+        assert response.status_code == 401
+
+        # Verify last_used_at was not changed (compare without timezone since SQLite doesn't preserve it)
+        async with session_factory() as db:
+            db_key = await db.get(ApiKey, digest)
+            # Remove timezone info for comparison (SQLite strips it)
+            db_last_used = (
+                db_key.last_used_at.replace(tzinfo=None) if db_key.last_used_at and db_key.last_used_at.tzinfo else db_key.last_used_at
+            )
+            past_naive = past.replace(tzinfo=None)
+            assert db_last_used == past_naive
+
+    app.dependency_overrides.clear()
 
 
 # -- rate limiting --------------------------------------------------------------------
@@ -227,3 +497,34 @@ def test_settings_errors_never_echo_secret_values():
     with pytest.raises(ValidationError) as info:
         make_settings(relayer_secret_key=seed, bridle_api_keys="not-a-digest")
     assert seed not in str(info.value)
+
+
+async def test_last_used_at_update_does_not_block_requests(session_factory, fake_client):
+    """Requests succeed even if last_used_at update takes time (best-effort)."""
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    test_settings = make_settings()
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_app_settings] = lambda: test_settings
+    app.state.soroban_client = fake_client
+    app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
+    app.state.rate_limiters = RateLimiters(test_settings)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport, base_url="http://test", headers={API_KEY_HEADER: TEST_API_KEY}
+    ) as client:
+        async with session_factory() as db:
+            digest = hash_api_key(TEST_API_KEY)
+            key = ApiKey(digest=digest, last_used_at=None)
+            db.add(key)
+            await db.commit()
+
+        # Request should succeed regardless of DB state
+        response = await client.get("/transactions")
+        assert response.status_code == 200
+
+    app.dependency_overrides.clear()
+

@@ -118,3 +118,21 @@ class SyncCursor(Base):
     id: Mapped[str] = mapped_column(String(16), primary_key=True, default=lambda: "default")
     last_ledger: Mapped[int] = mapped_column(default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class ApiKey(Base):
+    """API keys with expiry and usage tracking.
+
+    Keys are stored as SHA-256 digests (see app/security.py:hash_api_key);
+    the actual key material is never persisted. `expires_at` and
+    `last_used_at` track stale keys so operators can clean them up.
+    `last_used_at` is updated via raw SQL to avoid expensive transaction
+    overhead on every validated request.
+    """
+
+    __tablename__ = "api_keys"
+
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)  # SHA-256 hex digest
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

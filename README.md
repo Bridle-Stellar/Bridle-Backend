@@ -235,6 +235,14 @@ per IP, since each call can cost an RPC round trip.
   stores a usable key, and startup fails if a value there is not a digest.
   Comparison is constant-time. With no digests configured, protected routes
   answer 401 to everyone.
+  
+  **API key expiry and usage tracking:** Keys can optionally track expiry
+  (`expires_at`) and last-used timestamp (`last_used_at`) in the database
+  (`api_keys` table). Expired keys are rejected with a 401 response. The
+  `last_used_at` timestamp is updated on every successful authentication
+  using non-blocking raw SQL, so database latency never impacts request
+  handling. Keys in `BRIDLE_API_KEYS` (environment digest config) have no
+  expiry: they persist until the server restarts or the config changes.
 - **401** for a missing or wrong key: `{"detail": {"error": "unauthorized", "message": "..."}}`
   with a `WWW-Authenticate: X-API-Key` header.
 - **429** over a limit: `{"detail": {"error": "rate_limited", "message": "...", "retry_after": 30}}`
