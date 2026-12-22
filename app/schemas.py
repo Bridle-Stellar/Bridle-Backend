@@ -321,3 +321,12 @@ class ReadinessCheck(BaseModel):
 class ReadinessResponse(BaseModel):
     status: Literal["ready", "not_ready"]
     checks: dict[str, ReadinessCheck] = Field(description="One entry per dependency: database, rpc, contract.")
+
+
+class VersionResponse(BaseModel):
+    version: str = Field(description="Application version.")
+    commit_sha: str | None = Field(
+        default=None,
+        description="Git commit SHA of the running build (from GIT_COMMIT_SHA), or null if unset.",
+    )
+    python_version: str = Field(description="Python runtime version.")

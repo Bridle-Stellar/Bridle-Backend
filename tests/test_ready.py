@@ -1,4 +1,6 @@
-"""GET /ready (readiness) and GET /health (liveness)."""
+"""GET /ready (readiness), GET /health (liveness), and GET /version (build info)."""
+
+import platform
 
 import pytest
 
@@ -102,6 +104,41 @@ async def test_probes_need_no_key_and_are_not_rate_limited(client):
     from app.security import RateLimiters
 
     app.state.rate_limiters = RateLimiters(make_settings(rate_limit_per_ip=1))
-    for path in ("/health", "/ready"):
+    for path in ("/health", "/ready", "/version"):
         statuses = {(await client.get(path, headers={"X-API-Key": ""})).status_code for _ in range(3)}
         assert statuses == {200}
+
+
+async def test_version_default_without_commit_sha(client):
+    _use_settings(git_commit_sha=None)
+    response = await client.get("/version")
+    assert response.status_code == 200
+    assert response.json() == {
+        "version": app.version,
+        "commit_sha": None,
+        "python_version": platform.python_version(),
+    }
+
+
+async def test_version_with_commit_sha(client):
+    _use_settings(git_commit_sha="deadbeef1234")
+    response = await client.get("/version")
+    assert response.status_code == 200
+    assert response.json() == {
+        "version": app.version,
+        "commit_sha": "deadbeef1234",
+        "python_version": platform.python_version(),
+    }
+
+
+async def test_version_works_without_database(client):
+    _use_settings(git_commit_sha="abc1234")
+
+    async def broken_db():
+        raise OSError("database unavailable")
+        yield  # pragma: no cover
+
+    app.dependency_overrides[get_db] = broken_db
+    response = await client.get("/version")
+    assert response.status_code == 200
+    assert response.json()["commit_sha"] == "abc1234"

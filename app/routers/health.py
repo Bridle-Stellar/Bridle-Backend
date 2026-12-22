@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import platform
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -36,7 +37,7 @@ from stellar_sdk.strkey import StrKey
 from app.config import Settings
 from app.database import get_db
 from app.deps import get_app_settings, get_soroban_client
-from app.schemas import ReadinessResponse
+from app.schemas import ReadinessResponse, VersionResponse
 from app.services.soroban_client import SorobanContractClient
 
 logger = logging.getLogger("bridle.health")
@@ -47,6 +48,23 @@ router = APIRouter(tags=["meta"])
 @router.get("/health", summary="Liveness check")
 async def health() -> dict:
     return {"status": "ok"}
+
+
+@router.get(
+    "/version",
+    response_model=VersionResponse,
+    summary="Build and version info",
+    description="Returns the application version, deployed Git commit SHA (from GIT_COMMIT_SHA), and Python runtime version.",
+)
+async def version(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+) -> VersionResponse:
+    return VersionResponse(
+        version=request.app.version,
+        commit_sha=settings.git_commit_sha or None,
+        python_version=platform.python_version(),
+    )
 
 
 @router.get(

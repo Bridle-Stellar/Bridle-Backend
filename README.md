@@ -215,6 +215,7 @@ Notable ones:
 | `BRIDLE_AUTH_DISABLED` | Development only: skip API key checks (logged as a warning) |
 | `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` / `RATE_LIMIT_WINDOW_SECONDS` | Request limits (defaults 120 per IP and 60 per key, per 60s) |
 | `LOG_FORMAT` / `LOG_LEVEL` | `json` (default) or `text`; root log level |
+| `GIT_COMMIT_SHA` | Optional Git commit SHA returned by `GET /version` |
 
 ## Authentication and rate limits
 
@@ -223,7 +224,7 @@ Notable ones:
 | `/relay/*`, `/transactions/*` | required, `X-API-Key` header | per IP and per key |
 | `/policy`, `/policy/*` | not required | per IP |
 | `/metrics` | required (`X-API-Key` or `Authorization: Bearer`) | per IP and per key |
-| `/health`, `/ready`, `/docs`, `/openapi.json` | not required | none |
+| `/health`, `/ready`, `/version`, `/docs`, `/openapi.json` | not required | none |
 
 `/policy` stays open because it serves the contract's own public state and
 its write routes only build *unsigned* transactions; it is still limited
@@ -283,11 +284,13 @@ from `app/schemas.py`). Payments require signing, so they can't be
 demonstrated with plain curl — use the SDK (see below) or the equivalent
 snippet here. Everything else is a normal curl-able REST call.
 
-### `GET /health` and `GET /ready` — probes
+### `GET /health`, `GET /ready`, and `GET /version` — probes and build info
 
 `/health` is liveness: it answers `{"status": "ok"}` whenever the process
-serves HTTP and checks nothing else. `/ready` is readiness: 200 when every
-check passes, 503 otherwise, same body either way:
+serves HTTP and checks nothing else. `/version` returns the running
+application version, Git commit SHA (from `GIT_COMMIT_SHA`, or `null` if
+unset), and Python runtime version without touching the database. `/ready` is
+readiness: 200 when every check passes, 503 otherwise, same body either way:
 
 ```json
 {"status": "ready", "checks": {
