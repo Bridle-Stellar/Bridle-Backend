@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import insert
+from stellar_sdk import Keypair
 
 from app.models import PaymentStatus, RejectionReason, Transaction
 from tests.conftest import default_policy
@@ -15,6 +16,8 @@ pytestmark = pytest.mark.asyncio
 
 DEST_A = "GAAAA0000000000000000000000000000000000000000000000000"
 DEST_B = "GBBBB0000000000000000000000000000000000000000000000000"
+AGENT_A = Keypair.random().public_key
+AGENT_B = Keypair.random().public_key
 
 
 async def _seed(session_factory, rows: list[dict]) -> None:
@@ -24,9 +27,10 @@ async def _seed(session_factory, rows: list[dict]) -> None:
         await session.commit()
 
 
-def _row(destination, amount, status, created_at, reason=None) -> dict:
+def _row(destination, amount, status, created_at, reason=None, agent=None) -> dict:
     return dict(
-        id=f"{destination}-{created_at.isoformat()}-{amount}",
+        id=f"{destination}-{agent}-{created_at.isoformat()}-{amount}",
+        agent=agent,
         destination=destination,
         token="native",
         amount=amount,
@@ -137,3 +141,34 @@ async def test_summary_reflects_live_policy_state(client, fake_client):
 async def test_get_single_transaction_not_found(client):
     response = await client.get("/transactions/does-not-exist")
     assert response.status_code == 404
+
+
+async def test_list_transactions_filters_by_agent(client, session_factory):
+    now = datetime.now(timezone.utc)
+    await _seed(
+        session_factory,
+        [
+            _row(DEST_A, 1.0, PaymentStatus.APPROVED, now, agent=AGENT_A),
+            _row(DEST_B, 2.0, PaymentStatus.REJECTED, now, RejectionReason.DAILY_CAP_EXCEEDED, agent=AGENT_A),
+            _row(DEST_A, 3.0, PaymentStatus.APPROVED, now, agent=AGENT_B),
+            _row(DEST_A, 4.0, PaymentStatus.APPROVED, now, agent=None),
+        ],
+    )
+
+    agent_a = (await client.get("/transactions", params={"agent": AGENT_A})).json()
+    assert agent_a["total"] == 2
+    assert all(item["agent"] == AGENT_A for item in agent_a["items"])
+
+    agent_b = (await client.get("/transactions", params={"agent": AGENT_B})).json()
+    assert agent_b["total"] == 1
+    assert agent_b["items"][0]["agent"] == AGENT_B
+
+    combined = (await client.get("/transactions", params={"agent": AGENT_A, "status": "approved"})).json()
+    assert combined["total"] == 1
+    assert combined["items"][0]["amount"] == 1.0
+
+
+@pytest.mark.parametrize("bad_agent", ["not-a-stellar-address", "GINVALID", "", "G" + "A" * 55])
+async def test_list_transactions_rejects_invalid_agent_address(client, bad_agent):
+    response = await client.get("/transactions", params={"agent": bad_agent})
+    assert response.status_code == 422

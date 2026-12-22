@@ -12,10 +12,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import AfterValidator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from stellar_sdk.strkey import StrKey
 
 from app.database import get_db
 from app.deps import get_policy_cache
@@ -35,22 +38,32 @@ router = APIRouter(prefix="/transactions", tags=["transactions"])
 MAX_PAGE_SIZE = 200
 
 
+def _validate_stellar_address(value: str) -> str:
+    if not (StrKey.is_valid_ed25519_public_key(value) or StrKey.is_valid_contract(value)):
+        raise ValueError("Must be a valid Stellar address (G... or C...).")
+    return value
+
+
+StellarAddress = Annotated[str, AfterValidator(_validate_stellar_address)]
+
+
 @router.get(
     "",
     response_model=TransactionPage,
     summary="List transactions",
-    description="Paginated transaction log, newest first, with optional filtering by date range, status, and destination.",
+    description="Paginated transaction log, newest first, with optional filtering by date range, status, destination, and agent.",
 )
 async def list_transactions(
     db: AsyncSession = Depends(get_db),
     status: PaymentStatus | None = Query(default=None, description="Filter to only approved or only rejected."),
     destination: str | None = Query(default=None, description="Filter to a single destination address."),
+    agent: StellarAddress | None = Query(default=None, description="Filter to a single agent Stellar address (G... or C...)."),
     start_date: datetime | None = Query(default=None, description="Inclusive lower bound on created_at (ISO 8601)."),
     end_date: datetime | None = Query(default=None, description="Exclusive upper bound on created_at (ISO 8601)."),
     limit: int = Query(default=50, ge=1, le=MAX_PAGE_SIZE),
     offset: int = Query(default=0, ge=0),
 ) -> TransactionPage:
-    filters = _build_filters(status, destination, start_date, end_date)
+    filters = _build_filters(status, destination, start_date, end_date, agent=agent)
 
     count_stmt = select(func.count()).select_from(Transaction).where(*filters)
     total = (await db.execute(count_stmt)).scalar_one()
@@ -146,12 +159,14 @@ async def get_transaction(transaction_id: str, db: AsyncSession = Depends(get_db
 # -- helpers -------------------------------------------------------------------
 
 
-def _build_filters(status, destination, start_date, end_date) -> list:
+def _build_filters(status, destination, start_date, end_date, agent=None) -> list:
     filters = []
     if status is not None:
         filters.append(Transaction.status == status)
     if destination is not None:
         filters.append(Transaction.destination == destination)
+    if agent is not None:
+        filters.append(Transaction.agent == agent)
     if start_date is not None:
         filters.append(Transaction.created_at >= start_date)
     if end_date is not None:

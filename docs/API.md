@@ -205,7 +205,7 @@ Errors: `400`, `403` (see [`docs/ERRORS.md`](ERRORS.md)).
 ## Transactions (`app/routers/transactions.py`)
 
 ### `GET /transactions`
-Paginated transaction log (newest first). Query params: `status` (`approved` | `rejected`), `destination`, `start_date`, `end_date` (ISO 8601), `limit` (1–200, default 50), `offset` (default 0). Auth: **API Key**.
+Paginated transaction log (newest first). Query params: `status` (`approved` | `rejected`), `destination`, `agent` (valid Stellar address `G...` or `C...`; returns `422` if invalid), `start_date`, `end_date` (ISO 8601), `limit` (1–200, default 50), `offset` (default 0). Auth: **API Key**.
 
 ```bash
 curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions?limit=10&offset=0"
