@@ -6,6 +6,7 @@ venv/
 build/
 dist/
 
+.env
 *.db
 *.db-journal
 
@@ -14,5 +15,3 @@ dist/
 .ruff_cache/
 htmlcov/
 .coverage
-config.bat
-node_modules
