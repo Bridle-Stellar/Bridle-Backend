@@ -79,6 +79,10 @@ class Transaction(Base):
     # Hash of the on-chain check_and_record_spend invocation, when one was made.
     contract_tx_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
+    # Sanitized URL of the resource being paid for (e.g. x402 API URL, with
+    # query secrets stripped). Null for non-x402 or backfilled rows.
+    resource_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     source: Mapped[str] = mapped_column(String(16), default="relay")  # "relay" | "sync"
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
 

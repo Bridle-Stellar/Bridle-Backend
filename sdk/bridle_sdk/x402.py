@@ -65,6 +65,7 @@ class X402Payment:
     settlement: dict | None = None  # decoded PAYMENT-RESPONSE, if the server sent one
     spent_today: float | None = None
     remaining_today: float | None = None
+    resource_url: str | None = None
 
 
 @dataclass

@@ -140,6 +140,7 @@ class X402AuthorizeResponse(BaseModel):
     )
     spent_today: float | None = None
     remaining_today: float | None = None
+    resource_url: str | None = Field(default=None, description="Sanitized URL of the x402 resource paid for (query secrets stripped).")
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +159,7 @@ class TransactionOut(BaseModel):
     detail: str | None
     payment_tx_hash: str | None
     contract_tx_hash: str | None
+    resource_url: str | None = None
     source: Literal["relay", "sync"]
     created_at: datetime
 

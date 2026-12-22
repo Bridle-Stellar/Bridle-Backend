@@ -182,11 +182,11 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
 Errors: `400` (invalid amount or non-contract `asset`), `403` (rejected by pre-check), `502` (Soroban RPC prepare failure).
 
 ### `POST /relay/x402/authorize`
-Submits the signed `check_and_record_spend` entry. Does **not** submit the x402 transfer (the API's facilitator settles it). Auth: **API Key**.
+Submits the signed `check_and_record_spend` entry. Does **not** submit the x402 transfer (the API's facilitator settles it). If `resource` is supplied, the sanitized URL (with userinfo, fragments, and secret-bearing query parameters stripped) is stored on the transaction row as `resource_url` and returned in the response. Auth: **API Key**.
 
 ```bash
 curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-  -d '{"agent_public_key":"G...","pay_to":"G...","asset":"C...","amount":"1000000","spend_auth_entry_xdr":"AAAA..."}' \
+  -d '{"agent_public_key":"G...","pay_to":"G...","asset":"C...","amount":"1000000","resource":"https://paid.example/data","spend_auth_entry_xdr":"AAAA..."}' \
   http://localhost:8000/relay/x402/authorize
 ```
 ```json
@@ -195,7 +195,8 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   "transaction_id": "abc123...",
   "contract_tx_hash": "cafebabe...",
   "spent_today": 1000000,
-  "remaining_today": 9000000
+  "remaining_today": 9000000,
+  "resource_url": "https://paid.example/data"
 }
 ```
 Errors: `400`, `403` (see [`docs/ERRORS.md`](ERRORS.md)).

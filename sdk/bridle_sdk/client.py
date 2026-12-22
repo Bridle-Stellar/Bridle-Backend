@@ -314,6 +314,7 @@ class BridleClient:
             settlement=settlement,
             spent_today=approval.get("spent_today"),
             remaining_today=approval.get("remaining_today"),
+            resource_url=approval.get("resource_url"),
         )
         return FetchResult(response=paid, payment=payment)
 

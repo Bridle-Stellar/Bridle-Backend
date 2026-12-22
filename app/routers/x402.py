@@ -16,6 +16,7 @@ This relay never submits the x402 transfer and never sees it signed.
 from __future__ import annotations
 
 import logging
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +37,36 @@ logger = logging.getLogger("bridle.x402")
 router = APIRouter(prefix="/relay/x402", tags=["x402"])
 
 X402_DETAIL = "x402: spend authorized and recorded on-chain; the transfer is settled by the API's facilitator, not by this relay."
+
+_SENSITIVE_QUERY_SUBSTRINGS = (
+    "token",
+    "secret",
+    "key",
+    "auth",
+    "pass",
+    "pwd",
+    "sig",
+    "session",
+    "jwt",
+    "bearer",
+    "cred",
+)
+
+
+def sanitize_resource_url(url: str | None) -> str | None:
+    """Strip credentials, fragments, and secret-bearing query params from a resource URL."""
+    if url is None:
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    parts = urlsplit(cleaned)
+    netloc = parts.netloc.rsplit("@", 1)[-1] if "@" in parts.netloc else parts.netloc
+    safe_params = [
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not any(s in k.lower() for s in _SENSITIVE_QUERY_SUBSTRINGS)
+    ]
+    query = urlencode(safe_params, doseq=True)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
 
 
 def _require_contract_asset(asset: str) -> None:
@@ -58,12 +89,21 @@ async def prepare_x402(
 ) -> X402Prepared:
     amount = _parse_amount(payload.amount)
     _require_contract_asset(payload.asset)
+    resource_url = sanitize_resource_url(payload.resource)
 
     precheck = precheck_payment(await cache.get(), payload.pay_to, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR
         tx = await _log(
-            db, payload.agent_public_key, payload.pay_to, payload.asset, amount, PaymentStatus.REJECTED, reason, precheck.message
+            db,
+            payload.agent_public_key,
+            payload.pay_to,
+            payload.asset,
+            amount,
+            PaymentStatus.REJECTED,
+            reason,
+            precheck.message,
+            resource_url=resource_url,
         )
         raise _rejection(tx.id, reason, precheck.message, payload.pay_to, payload.amount, payload.asset)
 
@@ -116,11 +156,20 @@ async def authorize_x402(
     if (decoded.contract_id, decoded.function_name, decoded.args, decoded.authorizer) != expected:
         raise HTTPException(status_code=400, detail="Signed spend authorization does not match the declared payment.")
 
+    resource_url = sanitize_resource_url(payload.resource)
     precheck = precheck_payment(await cache.get(), payload.pay_to, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR
         tx = await _log(
-            db, payload.agent_public_key, payload.pay_to, payload.asset, amount, PaymentStatus.REJECTED, reason, precheck.message
+            db,
+            payload.agent_public_key,
+            payload.pay_to,
+            payload.asset,
+            amount,
+            PaymentStatus.REJECTED,
+            reason,
+            precheck.message,
+            resource_url=resource_url,
         )
         raise _rejection(tx.id, reason, precheck.message, payload.pay_to, payload.amount, payload.asset)
 
@@ -138,6 +187,7 @@ async def authorize_x402(
             PaymentStatus.REJECTED,
             RejectionReason.UPSTREAM_ERROR,
             message,
+            resource_url=resource_url,
         )
         raise _rejection(tx.id, RejectionReason.UPSTREAM_ERROR, message, payload.pay_to, payload.amount, payload.asset) from exc
     finally:
@@ -148,12 +198,13 @@ async def authorize_x402(
         tx = await _log(
             db, payload.agent_public_key, payload.pay_to, payload.asset, amount, PaymentStatus.REJECTED,
             RejectionReason.CHAIN_AUTHORIZATION_DENIED, message, contract_tx_hash=authorization.tx_hash or None,
+            resource_url=resource_url,
         )  # fmt: skip
         raise _rejection(tx.id, RejectionReason.CHAIN_AUTHORIZATION_DENIED, message, payload.pay_to, payload.amount, payload.asset)
 
     tx = await _log(
         db, payload.agent_public_key, payload.pay_to, payload.asset, amount, PaymentStatus.APPROVED, None, X402_DETAIL,
-        contract_tx_hash=authorization.tx_hash,
+        contract_tx_hash=authorization.tx_hash, resource_url=resource_url,
     )  # fmt: skip
     return X402AuthorizeResponse(
         status=PaymentStatus.APPROVED,
@@ -161,4 +212,5 @@ async def authorize_x402(
         contract_tx_hash=authorization.tx_hash,
         spent_today=authorization.spent_today,
         remaining_today=authorization.remaining_today,
+        resource_url=tx.resource_url,
     )
