@@ -22,7 +22,7 @@ curl -s http://localhost:8000/health
 ```
 
 ### `GET /ready`
-Readiness probe checking `database`, `rpc` (including network passphrase match), and `contract`. Auth: **None**. Returns `200` when ready, `503` otherwise.
+Readiness probe checking `database`, `rpc` (including network passphrase and server-to-ledger clock drift), and `contract`. Auth: **None**. Returns `200` when ready, `503` otherwise.
 
 ```bash
 curl -s http://localhost:8000/ready
@@ -32,11 +32,16 @@ curl -s http://localhost:8000/ready
   "status": "ready",
   "checks": {
     "database": { "ok": true },
-    "rpc": { "ok": true, "network_passphrase": "Test SDF Network ; September 2015" },
+    "rpc": { "ok": true, "network_passphrase": "Test SDF Network ; September 2015", "ledger_clock_drift_seconds": 1.2, "ledger_clock_drift_threshold_seconds": 30.0 },
     "contract": { "ok": true, "contract_id": "C...", "version_check": "unavailable" }
   }
 }
 ```
+
+The reported drift is server UTC time minus the latest ledger close time.
+Absolute drift above `READY_LEDGER_CLOCK_DRIFT_THRESHOLD_SECONDS` makes the
+RPC readiness check fail. The setting defaults to 30 seconds; set it to `0`
+to require an exact match.
 
 ### `GET /metrics`
 Prometheus text exposition. Auth: **API Key**. Returns `404` when `METRICS_ENABLED=false`.

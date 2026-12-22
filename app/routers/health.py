@@ -25,6 +25,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -81,7 +82,18 @@ async def _run_checks(db: AsyncSession, client: SorobanContractClient, settings:
         passphrase = await client.rpc_network_passphrase()
         if passphrase != settings.network_passphrase:
             return {"ok": False, "error": f"RPC serves {passphrase!r} but NETWORK_PASSPHRASE is {settings.network_passphrase!r}."}
-        return {"ok": True, "network_passphrase": passphrase}
+        ledger_close_time = await client.latest_ledger_close_time()
+        drift_seconds = datetime.now(timezone.utc).timestamp() - ledger_close_time
+        within_threshold = abs(drift_seconds) <= settings.ready_ledger_clock_drift_threshold_seconds
+        result: dict[str, Any] = {
+            "ok": within_threshold,
+            "network_passphrase": passphrase,
+            "ledger_clock_drift_seconds": round(drift_seconds, 3),
+            "ledger_clock_drift_threshold_seconds": settings.ready_ledger_clock_drift_threshold_seconds,
+        }
+        if not within_threshold:
+            result["error"] = "Server time differs from latest ledger close time beyond the configured threshold."
+        return result
 
     async def contract() -> dict[str, Any]:
         contract_id = settings.bridle_contract_id

@@ -15,6 +15,7 @@ Tests never touch a real Soroban RPC endpoint or a real database file:
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -214,6 +215,9 @@ class FakeSorobanClient:
         if self.rpc_error is not None:
             raise self.rpc_error
         return self.rpc_passphrase
+
+    async def latest_ledger_close_time(self) -> int:
+        return int(time.time())
 
     async def fetch_new_events(self, start_ledger: int, limit: int = 100):
         return []
