@@ -130,6 +130,10 @@ class X402AuthorizeRequest(BaseModel):
     asset: str
     resource: str | None = None
     spend_auth_entry_xdr: str = Field(description="The signed check_and_record_spend entry from /relay/x402/prepare.")
+    settlement_tx_hash: str | None = Field(
+        default=None,
+        description="Optional Stellar tx hash (64 hex characters) of the x402 settlement, if already known. Can also be reported later via POST /relay/x402/settlement.",
+    )
 
 
 class X402AuthorizeResponse(BaseModel):
@@ -138,8 +142,19 @@ class X402AuthorizeResponse(BaseModel):
     contract_tx_hash: str | None = Field(
         default=None, description="Tx hash of the on-chain check_and_record_spend call that recorded this spend."
     )
+    settlement_tx_hash: str | None = Field(
+        default=None, description="Tx hash of the x402 settlement transaction, once reported by the client."
+    )
     spent_today: float | None = None
     remaining_today: float | None = None
+
+
+class X402SettlementRequest(BaseModel):
+    transaction_id: str = Field(description="The approved transaction row returned by /relay/x402/authorize.")
+    settlement_tx_hash: str | None = Field(
+        default=None,
+        description="Stellar tx hash (64 hex characters) of the x402 settlement transaction reported by the facilitator.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +173,7 @@ class TransactionOut(BaseModel):
     detail: str | None
     payment_tx_hash: str | None
     contract_tx_hash: str | None
+    settlement_tx_hash: str | None
     source: Literal["relay", "sync"]
     created_at: datetime
 

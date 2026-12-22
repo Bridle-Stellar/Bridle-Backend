@@ -79,6 +79,10 @@ class Transaction(Base):
     # Hash of the on-chain check_and_record_spend invocation, when one was made.
     contract_tx_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
+    # Hash of the x402 settlement transaction, reported by the client after the
+    # facilitator settles the transfer (approved x402 payments only).
+    settlement_tx_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     source: Mapped[str] = mapped_column(String(16), default="relay")  # "relay" | "sync"
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
 

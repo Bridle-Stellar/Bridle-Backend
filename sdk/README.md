@@ -81,6 +81,10 @@ except BridleRejected as e:  # the policy said no; nothing was signed
     print(e.reason)
 except X402PaymentFailed as e:  # paid, but the API refused; the spend stays recorded
     print(e.settlement)
+
+# After a successful response, the SDK reports the settlement hash back to the
+# relay and exposes it on the payment object:
+# result.payment.settlement_tx_hash
 print(result.response.status_code, result.payment)
 ```
 

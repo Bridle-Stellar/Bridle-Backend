@@ -182,7 +182,7 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
 Errors: `400` (invalid amount or non-contract `asset`), `403` (rejected by pre-check), `502` (Soroban RPC prepare failure).
 
 ### `POST /relay/x402/authorize`
-Submits the signed `check_and_record_spend` entry. Does **not** submit the x402 transfer (the API's facilitator settles it). Auth: **API Key**.
+Submits the signed `check_and_record_spend` entry. Does **not** submit the x402 transfer (the API's facilitator settles it). Accepts an optional `settlement_tx_hash` (64 hex characters) if already known. Auth: **API Key**.
 
 ```bash
 curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
@@ -194,11 +194,22 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   "status": "approved",
   "transaction_id": "abc123...",
   "contract_tx_hash": "cafebabe...",
+  "settlement_tx_hash": null,
   "spent_today": 1000000,
   "remaining_today": 9000000
 }
 ```
-Errors: `400`, `403` (see [`docs/ERRORS.md`](ERRORS.md)).
+Errors: `400` (including malformed `settlement_tx_hash`), `403` (see [`docs/ERRORS.md`](ERRORS.md)).
+
+### `POST /relay/x402/settlement`
+Reports the x402 settlement transaction hash back to Bridle after the facilitator settles. Only approved transactions are accepted. `settlement_tx_hash` must be a 64-character hexadecimal Stellar transaction hash; repeats with the same hash are idempotent, a different hash returns `409`. Auth: **API Key**. Returns the updated transaction row (same shape as `GET /transactions/{id}`), including `settlement_tx_hash`.
+
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"transaction_id":"abc123...","settlement_tx_hash":"cafebabe..."}' \
+  http://localhost:8000/relay/x402/settlement
+```
+Errors: `400` (malformed hash or rejected transaction), `404` (unknown transaction), `409` (a different settlement hash is already recorded).
 
 ---
 
