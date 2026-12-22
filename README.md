@@ -524,6 +524,11 @@ request:
 - **integrations** (Python 3.12, 3.13): installs the SDK with LangChain and
   CrewAI, type-checks the adapters and runs their tests.
 - **dependency audit**: `pip-audit` against both lock files.
+- **docker image**: builds the `Dockerfile` with layer caching, runs the
+  container against a stub Soroban RPC (`scripts/stub_soroban_rpc.py`), and
+  fails unless `GET /health` and `GET /ready` answer 200. A broken `COPY`,
+  a runtime dependency missing from `requirements.lock`, or a bad `CMD`
+  fails here instead of at deploy time.
 
 ### Dependencies
 

@@ -38,6 +38,11 @@ are in `sdk/tests/` and must not import `app`. To run them the way CI does:
 cd sdk && pip install ".[test]" && python -m pytest tests
 ```
 
+CI also builds the Docker image and smoke-tests it. If you touched the
+`Dockerfile` or `requirements.lock`, run `docker build -t bridle-backend .`
+before you push; the `docker` job starts the container and requires
+`GET /health` and `GET /ready` to answer 200.
+
 The unit tests never touch a network. If your change touches how this
 backend talks to the chain (the relay flow, the decoders, the write
 proxy), also run the opt-in testnet integration test and say in the PR
