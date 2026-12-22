@@ -283,6 +283,7 @@ async def client(session_factory, fake_client):
     app.dependency_overrides[get_app_settings] = lambda: test_settings
     app.state.soroban_client = fake_client
     app.state.policy_cache = PolicyStateCache(fake_client, ttl_seconds=0)
+    app.state.x402_gates = set()
     app.state.rate_limiters = RateLimiters(test_settings)
 
     transport = ASGITransport(app=app)

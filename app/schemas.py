@@ -8,7 +8,7 @@ field descriptions here are user-facing documentation, not just comments.
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AnyHttpUrl, BaseModel, Field
 
 from app.models import PaymentStatus, RejectionReason
 
@@ -104,12 +104,16 @@ class RelayPaymentResponse(BaseModel):
 class X402PrepareRequest(BaseModel):
     agent_public_key: str = Field(description="Stellar address (G...) of the registered agent paying.")
     pay_to: str = Field(description="`payTo` from the x402 payment requirement.")
-    amount: str = Field(description="`amount` from the x402 payment requirement, in the asset's smallest unit.")
+    amount: str = Field(
+        pattern=r"^[1-9][0-9]*$",
+        max_length=78,
+        description="`amount` from the x402 payment requirement, in the asset's smallest unit.",
+    )
     asset: str = Field(description="`asset` from the x402 payment requirement: a SEP-41 token contract address (C...).")
     max_timeout_seconds: int = Field(
         default=60, ge=1, le=3600, description="`maxTimeoutSeconds` from the requirement; bounds the payment entry's lifetime."
     )
-    resource: str | None = Field(default=None, description="The URL being paid for, for the log.")
+    resource: AnyHttpUrl | None = Field(default=None, max_length=2048, description="The URL being paid for, for the log.")
 
 
 class X402Prepared(BaseModel):
@@ -126,9 +130,9 @@ class X402Prepared(BaseModel):
 class X402AuthorizeRequest(BaseModel):
     agent_public_key: str
     pay_to: str
-    amount: str
+    amount: str = Field(pattern=r"^[1-9][0-9]*$", max_length=78)
     asset: str
-    resource: str | None = None
+    resource: AnyHttpUrl | None = Field(default=None, max_length=2048)
     spend_auth_entry_xdr: str = Field(description="The signed check_and_record_spend entry from /relay/x402/prepare.")
 
 

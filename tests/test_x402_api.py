@@ -91,6 +91,41 @@ async def test_authorize_refuses_an_entry_for_a_different_payment(client, fake_c
     assert fake_client.spend_calls == []
 
 
+@pytest.mark.parametrize(
+    ("path", "payload", "field"),
+    [
+        ("prepare", {**_body(), "amount": "not-an-integer"}, "amount"),
+        ("prepare", {**_body(), "amount": "-1"}, "amount"),
+        ("prepare", {**_body(), "amount": "1" * 79}, "amount"),
+        ("prepare", {**_body(), "resource": "not-a-url"}, "resource"),
+        ("prepare", {**_body(), "resource": "https://example.com/" + "x" * 2049}, "resource"),
+        ("authorize", {**_body(), "amount": "not-an-integer", "spend_auth_entry_xdr": "invalid"}, "amount"),
+        ("authorize", {**_body(), "resource": "not-a-url", "spend_auth_entry_xdr": "invalid"}, "resource"),
+    ],
+)
+async def test_x402_routes_reject_malformed_and_oversized_inputs(client, path, payload, field):
+    response = await client.post(f"/relay/x402/{path}", json=payload)
+    assert response.status_code == 422
+    assert any(field in error["loc"] for error in response.json()["detail"])
+
+
+async def test_authorize_rejects_payment_without_prior_prepare(client, fake_client):
+    payload = _body()
+    prepared_entry = await fake_client.prepare_check_and_record_spend(
+        AGENT.public_key,
+        payload["pay_to"],
+        payload["asset"],
+        int(payload["amount"]),
+    )
+    response = await client.post(
+        "/relay/x402/authorize",
+        json={**payload, "spend_auth_entry_xdr": sign_entry(prepared_entry.entry_xdr, AGENT)},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "x402 payment was not prepared by the relay."
+    assert fake_client.spend_calls == []
+
+
 # -- end to end: SDK -> real app (relay) + mocked paid API ---------------------------------------
 
 
