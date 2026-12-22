@@ -31,6 +31,15 @@ mypy                  # config in mypy.ini
 pytest --cov          # fails below the floor in .coveragerc
 ```
 
+If you change `app/models.py`, verify that Alembic migrations match the ORM models against a fresh database (CI runs this and `tests/test_migrations.py` checks it too):
+
+```bash
+DATABASE_URL=sqlite+aiosqlite:///./ci-migrations.db alembic upgrade head
+DATABASE_URL=sqlite+aiosqlite:///./ci-migrations.db alembic check
+```
+
+If `alembic check` or `tests/test_migrations.py` reports model drift, generate a new migration with `alembic revision --autogenerate -m "describe change"`.
+
 The SDK must keep working without the server's dependencies. Its own tests
 are in `sdk/tests/` and must not import `app`. To run them the way CI does:
 
