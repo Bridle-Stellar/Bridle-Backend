@@ -227,3 +227,117 @@ def test_settings_errors_never_echo_secret_values():
     with pytest.raises(ValidationError) as info:
         make_settings(relayer_secret_key=seed, bridle_api_keys="not-a-digest")
     assert seed not in str(info.value)
+
+
+# -- scope enforcement ----------------------------------------------------------------
+
+RELAY_KEY = "relay-key-" + "a" * 20
+READ_KEY = "read-key-" + "b" * 21
+ADMIN_KEY = "admin-key-" + "c" * 20
+
+
+def _scoped_settings(**extra):
+    relay_digest = hash_api_key(RELAY_KEY)
+    read_digest = hash_api_key(READ_KEY)
+    admin_digest = hash_api_key(ADMIN_KEY)
+    keys = f"{relay_digest},{read_digest},{admin_digest}"
+    scopes = f"{relay_digest}:relay,{read_digest}:read,{admin_digest}:admin"
+    return make_settings(bridle_api_keys=keys, bridle_api_key_scopes=scopes, **extra)
+
+
+def _use_scoped_settings(**extra):
+    settings = _scoped_settings(**extra)
+    app.dependency_overrides[get_app_settings] = lambda: settings
+    app.state.rate_limiters = RateLimiters(settings)
+    return settings
+
+
+@pytest.mark.parametrize(
+    ("key", "path", "method", "expected_status"),
+    [
+        # relay key: can call relay routes
+        (RELAY_KEY, "/relay/prepare", "POST", 422),  # 422 = missing body, auth passed
+        (RELAY_KEY, "/transactions", "GET", 200),
+        (RELAY_KEY, "/metrics", "GET", 200),
+        # read key: cannot call relay routes
+        (READ_KEY, "/relay/prepare", "POST", 403),
+        (READ_KEY, "/transactions", "GET", 200),
+        (READ_KEY, "/metrics", "GET", 200),
+        # admin key: can call everything
+        (ADMIN_KEY, "/relay/prepare", "POST", 422),
+        (ADMIN_KEY, "/transactions", "GET", 200),
+        (ADMIN_KEY, "/metrics", "GET", 200),
+    ],
+)
+async def test_scope_enforcement(client, method, path, key, expected_status):
+    _use_scoped_settings()
+    response = await client.request(method, path, headers={API_KEY_HEADER: key}, json={})
+    assert response.status_code == expected_status
+
+
+async def test_scope_error_returns_403_with_structured_body(client):
+    _use_scoped_settings()
+    response = await client.post("/relay/prepare", headers={API_KEY_HEADER: READ_KEY}, json={})
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert detail["error"] == "forbidden"
+    assert "relay" in detail["message"]
+    assert "read" in detail["message"]
+
+
+async def test_default_scope_is_read(client):
+    """A key with no entry in BRIDLE_API_KEY_SCOPES gets read scope (least privilege)."""
+    plain_key = "plain-key-no-scope-" + "x" * 10
+    settings = make_settings(bridle_api_keys=hash_api_key(plain_key))
+    app.dependency_overrides[get_app_settings] = lambda: settings
+    app.state.rate_limiters = RateLimiters(settings)
+
+    # read routes pass
+    assert (await client.get("/transactions", headers={API_KEY_HEADER: plain_key})).status_code == 200
+    # relay routes are denied
+    response = await client.post("/relay/prepare", headers={API_KEY_HEADER: plain_key}, json={})
+    assert response.status_code == 403
+    assert response.json()["detail"]["error"] == "forbidden"
+
+
+async def test_auth_disabled_bypasses_scope_checks(client):
+    """When auth is disabled every route is reachable regardless of scope."""
+    settings = make_settings(bridle_auth_disabled=True, bridle_env="development")
+    app.dependency_overrides[get_app_settings] = lambda: settings
+    app.state.rate_limiters = RateLimiters(settings)
+    response = await client.post("/relay/prepare", headers={API_KEY_HEADER: ""}, json={})
+    # 422 = missing required body fields; means auth + scope check passed
+    assert response.status_code == 422
+
+
+def test_key_scope_satisfies_ordering():
+    from app.security import KeyScope
+
+    assert KeyScope.READ.satisfies(KeyScope.READ)
+    assert not KeyScope.READ.satisfies(KeyScope.RELAY)
+    assert not KeyScope.READ.satisfies(KeyScope.ADMIN)
+
+    assert KeyScope.RELAY.satisfies(KeyScope.READ)
+    assert KeyScope.RELAY.satisfies(KeyScope.RELAY)
+    assert not KeyScope.RELAY.satisfies(KeyScope.ADMIN)
+
+    assert KeyScope.ADMIN.satisfies(KeyScope.READ)
+    assert KeyScope.ADMIN.satisfies(KeyScope.RELAY)
+    assert KeyScope.ADMIN.satisfies(KeyScope.ADMIN)
+
+
+def test_invalid_scope_in_config_raises():
+    relay_digest = hash_api_key(RELAY_KEY)
+    with pytest.raises(ValidationError, match="scope must be one of"):
+        make_settings(
+            bridle_api_keys=relay_digest,
+            bridle_api_key_scopes=f"{relay_digest}:superuser",
+        )
+
+
+def test_invalid_digest_in_scope_config_raises():
+    with pytest.raises(ValidationError, match="64-character"):
+        make_settings(
+            bridle_api_keys=hash_api_key(RELAY_KEY),
+            bridle_api_key_scopes="not-a-digest:relay",
+        )

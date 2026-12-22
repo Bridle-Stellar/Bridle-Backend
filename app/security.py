@@ -1,11 +1,21 @@
 """
-API key authentication and rate limiting.
+API key authentication, scopes, and rate limiting.
 
 Authentication: protected routes (/relay/*, /transactions/*) require an
 `X-API-Key` header. The service holds only SHA-256 digests of valid keys
 (settings.bridle_api_keys). An incoming key is hashed and compared against
 every configured digest with hmac.compare_digest, so the comparison takes
 the same time whether or not, and wherever, it matches.
+
+Scopes: each key carries one of three scopes, configured via
+BRIDLE_API_KEY_SCOPES (see app/config.py). The default scope for any key
+not explicitly listed there is ``read``, i.e. least privilege. Use
+``require_scope()`` as a FastAPI dependency to enforce a scope on a router
+or route; a scope mismatch returns 403.
+
+  read   — read-only endpoints: GET /transactions/*, GET /metrics
+  relay  — relay endpoints (/relay/*, /relay/x402/*) plus read
+  admin  — policy write routes plus everything relay and read can do
 
 Rate limiting: two token buckets, one per client IP (every route except
 /health and /ready) and one per API key (protected routes). Over the limit
@@ -24,6 +34,7 @@ Generate a new key and the digest to configure:
 
 from __future__ import annotations
 
+import enum
 import hashlib
 import hmac
 import logging
@@ -50,6 +61,31 @@ API_KEY_HEADER = "X-API-Key"
 _api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False, description="API key issued by the operator of this Bridle instance.")
 
 
+# -- scopes -------------------------------------------------------------------------
+
+
+class KeyScope(str, enum.Enum):
+    """Permission levels for API keys, ordered from least to most privileged.
+
+    read   — read-only access: GET /transactions/*, GET /metrics
+    relay  — payment relay: /relay/* and /relay/x402/* (implies read)
+    admin  — policy write routes: POST /policy/* (implies relay and read)
+    """
+
+    READ = "read"
+    RELAY = "relay"
+    ADMIN = "admin"
+
+    def satisfies(self, required: KeyScope) -> bool:
+        """Return True if this scope is at least as permissive as *required*."""
+        _order = [KeyScope.READ, KeyScope.RELAY, KeyScope.ADMIN]
+        return _order.index(self) >= _order.index(required)
+
+
+# Default scope assigned to any key not listed in BRIDLE_API_KEY_SCOPES.
+DEFAULT_SCOPE = KeyScope.READ
+
+
 def hash_api_key(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
@@ -68,6 +104,11 @@ def match_api_key(presented: str, digests: list[str]) -> str | None:
         if hmac.compare_digest(presented_digest, digest):
             found = digest
     return found
+
+
+def resolve_key_scope(digest: str, scope_map: dict[str, KeyScope]) -> KeyScope:
+    """Return the scope configured for *digest*, or DEFAULT_SCOPE if not listed."""
+    return scope_map.get(digest, DEFAULT_SCOPE)
 
 
 # -- rate limiting ------------------------------------------------------------------
@@ -155,8 +196,13 @@ async def require_api_key(
     """Returns the caller's key id, or None when auth is disabled.
 
     The key may also arrive as `Authorization: Bearer <key>`, which is what
-    Prometheus' scrape `authorization` setting sends."""
+    Prometheus' scrape `authorization` setting sends.
+
+    When auth is enabled the matched key's scope is stored on
+    ``request.state.key_scope`` for downstream ``require_scope`` checks.
+    """
     if settings.bridle_auth_disabled:
+        request.state.key_scope = KeyScope.ADMIN
         return None
     if not presented:
         scheme, _, credentials = request.headers.get("Authorization", "").partition(" ")
@@ -173,6 +219,8 @@ async def require_api_key(
         )
 
     kid = key_id(digest)
+    scope = resolve_key_scope(digest, settings.api_key_scope_map)
+    request.state.key_scope = scope
     bind_log_context(api_key_id=kid)
     if settings.rate_limit_enabled:
         retry_after = _limiters(request).per_key.hit(kid)
@@ -180,6 +228,33 @@ async def require_api_key(
             logger.warning("Rate limit exceeded", extra={"scope": "api_key"})
             raise _too_many(retry_after, "API key")
     return kid
+
+
+def require_scope(required: KeyScope) -> Callable:
+    """Return a FastAPI dependency that enforces *required* scope.
+
+    Use as a route or router dependency after ``require_api_key``:
+
+        router = APIRouter(dependencies=[Depends(require_api_key), Depends(require_scope(KeyScope.RELAY))])
+    """
+
+    async def _check(request: Request, _kid: str | None = Depends(require_api_key)) -> None:
+        scope: KeyScope = getattr(request.state, "key_scope", DEFAULT_SCOPE)
+        if not scope.satisfies(required):
+            logger.warning(
+                "Scope denied: key has %s, route requires %s",
+                scope.value,
+                required.value,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "forbidden",
+                    "message": f"This route requires the '{required.value}' scope. The presented key has scope '{scope.value}'.",
+                },
+            )
+
+    return _check
 
 
 def log_startup_security_warnings(settings: Settings) -> None:

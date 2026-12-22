@@ -211,6 +211,7 @@ Notable ones:
 | `SYNC_POLL_INTERVAL_SECONDS` | How often the sync worker polls for new chain events |
 | `POLICY_CACHE_TTL_SECONDS` | How long a policy snapshot is reused before re-reading the chain for the local pre-check |
 | `BRIDLE_API_KEYS` | Comma-separated SHA-256 digests of accepted API keys (see "Authentication and rate limits") |
+| `BRIDLE_API_KEY_SCOPES` | Comma-separated `<digest>:<scope>` pairs assigning `read`, `relay`, or `admin` scope per key (default scope is `read`) |
 | `BRIDLE_ENV` | `development` (default), `test` or `production`; production refuses `BRIDLE_AUTH_DISABLED` |
 | `BRIDLE_AUTH_DISABLED` | Development only: skip API key checks (logged as a warning) |
 | `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` / `RATE_LIMIT_WINDOW_SECONDS` | Request limits (defaults 120 per IP and 60 per key, per 60s) |
@@ -218,12 +219,12 @@ Notable ones:
 
 ## Authentication and rate limits
 
-| Routes | API key | Rate limit |
-|---|---|---|
-| `/relay/*`, `/transactions/*` | required, `X-API-Key` header | per IP and per key |
-| `/policy`, `/policy/*` | not required | per IP |
-| `/metrics` | required (`X-API-Key` or `Authorization: Bearer`) | per IP and per key |
-| `/health`, `/ready`, `/docs`, `/openapi.json` | not required | none |
+| Routes | API key | Scope required | Rate limit |
+|---|---|---|---|
+| `/relay/*`, `/relay/x402/*` | required, `X-API-Key` header | `relay` | per IP and per key |
+| `/transactions/*`, `/metrics` | required, `X-API-Key` header | `read` | per IP and per key |
+| `/policy`, `/policy/*` | not required | — | per IP |
+| `/health`, `/ready`, `/docs`, `/openapi.json` | not required | — | none |
 
 `/policy` stays open because it serves the contract's own public state and
 its write routes only build *unsigned* transactions; it is still limited
@@ -235,8 +236,22 @@ per IP, since each call can cost an RPC round trip.
   stores a usable key, and startup fails if a value there is not a digest.
   Comparison is constant-time. With no digests configured, protected routes
   answer 401 to everyone.
+- **Scopes.** Each key carries one of three scopes: `read`, `relay`, or
+  `admin`. Scopes are hierarchical: `relay` implies `read`, and `admin`
+  implies both. The default scope for any key not listed in
+  `BRIDLE_API_KEY_SCOPES` is `read` (least privilege). Configure scopes
+  with `BRIDLE_API_KEY_SCOPES` as a comma-separated list of `<digest>:<scope>`
+  pairs:
+  ```
+  BRIDLE_API_KEY_SCOPES=<relay-key-digest>:relay,<admin-key-digest>:admin
+  ```
+  A dashboard that only reads `/transactions` needs a `read` key. An AI
+  agent calling `/relay` needs a `relay` key. A key with no entry in
+  `BRIDLE_API_KEY_SCOPES` defaults to `read`. A scope mismatch returns
+  **403** with `{"error": "forbidden", "message": "..."}`.
 - **401** for a missing or wrong key: `{"detail": {"error": "unauthorized", "message": "..."}}`
   with a `WWW-Authenticate: X-API-Key` header.
+- **403** for a valid key with insufficient scope: `{"detail": {"error": "forbidden", "message": "..."}}`
 - **429** over a limit: `{"detail": {"error": "rate_limited", "message": "...", "retry_after": 30}}`
   with a `Retry-After` header in whole seconds. The per-IP limit is checked
   before the key, so key guessing is limited too.

@@ -9,7 +9,7 @@ secret or network-specific value — that defeats the point.
 
 import re
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -140,6 +140,16 @@ class Settings(BaseSettings):
             "Empty means no key is valid: protected routes answer 401 until one is configured."
         ),
     )
+    bridle_api_key_scopes: str = Field(
+        default="",
+        description=(
+            "Comma-separated digest:scope pairs that assign a scope to specific keys. "
+            "Format: '<64-hex-digest>:<scope>,<64-hex-digest>:<scope>,...' "
+            "where scope is one of 'read', 'relay', or 'admin'. "
+            "Any key not listed here gets the default scope 'read' (least privilege). "
+            "Example: 'abc123...:<64-chars>:relay,def456...:<64-chars>:admin'"
+        ),
+    )
     bridle_auth_disabled: bool = Field(
         default=False,
         description="Development only: skip API key checks. Logged as a warning at startup and refused when BRIDLE_ENV=production.",
@@ -186,6 +196,16 @@ class Settings(BaseSettings):
                     "BRIDLE_API_KEYS must hold SHA-256 hex digests of keys, not the keys themselves. "
                     "Generate a key and its digest with: python -m app.security new-key"
                 )
+        # Validate the scope map entries.
+        for entry in self._raw_scope_entries():
+            digest, _, scope_str = entry.rpartition(":")
+            if not _SHA256_HEX.fullmatch(digest.strip()):
+                raise ValueError(
+                    f"BRIDLE_API_KEY_SCOPES entry {entry!r}: the digest part must be a 64-character "
+                    "SHA-256 hex string. Format: '<digest>:<scope>'."
+                )
+            if scope_str.strip() not in _VALID_SCOPES:
+                raise ValueError(f"BRIDLE_API_KEY_SCOPES entry {entry!r}: scope must be one of {sorted(_VALID_SCOPES)}.")
         return self
 
     @property
@@ -196,8 +216,24 @@ class Settings(BaseSettings):
     def api_key_digests(self) -> list[str]:
         return [d.strip().lower() for d in self.bridle_api_keys.split(",") if d.strip()]
 
+    def _raw_scope_entries(self) -> list[str]:
+        return [e.strip() for e in self.bridle_api_key_scopes.split(",") if e.strip()]
+
+    @property
+    def api_key_scope_map(self) -> "dict[str, Any]":
+        """Map from digest (lowercase) to KeyScope.  Import is local to avoid a
+        circular import between config and security."""
+        from app.security import KeyScope  # noqa: PLC0415
+
+        result: dict[str, KeyScope] = {}
+        for entry in self._raw_scope_entries():
+            digest, _, scope_str = entry.rpartition(":")
+            result[digest.strip().lower()] = KeyScope(scope_str.strip().lower())
+        return result
+
 
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_VALID_SCOPES = {"read", "relay", "admin"}
 
 
 @lru_cache

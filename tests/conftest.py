@@ -245,7 +245,6 @@ def make_settings(**overrides) -> Settings:
     base.update(overrides)
     return Settings(**base)
 
-
 @pytest_asyncio.fixture
 async def db_engine():
     engine = create_async_engine("sqlite+aiosqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
