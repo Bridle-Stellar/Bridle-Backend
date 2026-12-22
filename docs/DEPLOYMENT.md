@@ -41,6 +41,16 @@ For local use, `docker compose up --build` does the same with
 `BRIDLE_ENV=development`, publishes the port on 127.0.0.1 only, and keeps
 data in the `bridle-data` volume.
 
+## Run on Kubernetes
+
+Example Kubernetes manifests (Deployment, Service, ConfigMap, Secret) with
+health and readiness probes correctly wired to `/health` and `/ready` are
+provided in `k8s/example-deployment.yaml` and `k8s/example-service.yaml`.
+
+**These examples are not production-hardened** and are meant for development
+and testing only. See `k8s/README.md` for details on customization, scaling,
+persistent data, monitoring, and production hardening.
+
 ## Production settings
 
 | Setting | Recommendation |

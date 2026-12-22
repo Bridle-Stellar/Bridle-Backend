@@ -1,0 +1,192 @@
+# Example Kubernetes deployment for Bridle Backend.
+# This is a minimal example showing how to wire the health and readiness probes.
+# NOT PRODUCTION-HARDENED: add resource limits, networking policies, security contexts,
+# RBAC, PVCs for persistent data, ingress, certificate management, and other hardening
+# based on your security requirements before using in production.
+#
+# Apply with: kubectl apply -f example-deployment.yaml
+# Check status: kubectl get deployments bridle-backend
+# View logs: kubectl logs -f deployment/bridle-backend
+# Check readiness: kubectl get pods -o custom-columns=NAME:metadata.name,READY:status.conditions[?(@.type=="Ready")].status
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bridle-backend-config
+  namespace: default
+data:
+  BRIDLE_ENV: "production"
+  LOG_FORMAT: "json"
+  SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org"
+  NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
+  POLICY_CACHE_TTL_SECONDS: "2"
+  SYNC_POLL_INTERVAL_SECONDS: "5"
+  CORS_ALLOW_ORIGINS: "*"
+  REQUEST_TIMEOUT_SECONDS: "8"
+  RATE_LIMIT_PER_IP: "120"
+  RATE_LIMIT_PER_KEY: "60"
+  RATE_LIMIT_WINDOW_SECONDS: "60"
+  READY_CACHE_SECONDS: "2"
+  READY_CHECK_TIMEOUT_SECONDS: "3"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: bridle-backend-secrets
+  namespace: default
+type: Opaque
+stringData:
+  # These MUST be set before deploying. Never commit real values.
+  # Generate with: python -m app.security new-key
+  BRIDLE_CONTRACT_ID: "CAICNEKY..."  # Replace with actual contract ID
+  RELAYER_SECRET_KEY: "S..."           # Replace with actual relayer secret key
+  BRIDLE_API_KEYS: "..."               # Replace with actual API key digests
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bridle-backend
+  namespace: default
+  labels:
+    app: bridle-backend
+    version: "0.2.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bridle-backend
+  template:
+    metadata:
+      labels:
+        app: bridle-backend
+      annotations:
+        # Document that this is an example, not production-ready.
+        description: "Example Bridle Backend deployment with health and readiness probes. NOT PRODUCTION-HARDENED."
+    spec:
+      containers:
+      - name: bridle-backend
+        image: bridle-backend:0.2.0  # Build with: docker build -t bridle-backend:0.2.0 .
+        imagePullPolicy: IfNotPresent  # Change to Always if pulling from a registry.
+        ports:
+        - name: http
+          containerPort: 8000
+          protocol: TCP
+        
+        # Environment variables from ConfigMap and Secret.
+        envFrom:
+        - configMapRef:
+            name: bridle-backend-config
+        - secretRef:
+            name: bridle-backend-secrets
+        
+        # Liveness probe: container is alive and serving HTTP.
+        # If this fails, Kubernetes will restart the container.
+        # /health is cheap and has no external dependencies: an RPC outage
+        # should not mark the container unhealthy and get it restarted.
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+            scheme: HTTP
+          initialDelaySeconds: 10      # Time to allow startup.
+          periodSeconds: 30             # Check every 30 seconds.
+          timeoutSeconds: 5             # Must respond within 5 seconds.
+          failureThreshold: 3           # Restart after 3 consecutive failures.
+          successThreshold: 1
+        
+        # Readiness probe: instance can do its job right now.
+        # Checks: database, Soroban RPC endpoint, contract configuration.
+        # If this fails, the pod is removed from service but NOT restarted.
+        # This allows time for dependencies (RPC, database) to recover.
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+            scheme: HTTP
+          initialDelaySeconds: 5        # Time to allow startup.
+          periodSeconds: 10             # Check every 10 seconds.
+          timeoutSeconds: 5             # Must respond within 5 seconds.
+          failureThreshold: 1           # Remove from service after 1 failure.
+          successThreshold: 1
+        
+        # Resource limits and requests.
+        # ADJUST THESE based on your workload and cluster capacity.
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 250m
+            memory: 256Mi
+        
+        # Security context.
+        # NOTE: The image runs as uid 10001 (unprivileged), so be careful with
+        # restrictive securityContexts. See the Dockerfile for details.
+        securityContext:
+          readOnlyRootFilesystem: false  # Set to true once /data is properly mounted.
+          runAsNonRoot: true
+          runAsUser: 10001
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+              - ALL
+        
+        # Startup probe (optional, for slow startups).
+        # Removes the initial readiness window so probes don't fail during cold boot.
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+            scheme: HTTP
+          failureThreshold: 30           # Allow up to 30 * 1 = 30 seconds for startup.
+          periodSeconds: 1
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bridle-backend
+  namespace: default
+  labels:
+    app: bridle-backend
+spec:
+  type: ClusterIP  # Change to LoadBalancer or NodePort to expose externally.
+  selector:
+    app: bridle-backend
+  ports:
+  - name: http
+    port: 8000              # Service port.
+    targetPort: http        # Container port.
+    protocol: TCP
+
+---
+# Example HorizontalPodAutoscaler for scaling based on CPU.
+# PRODUCTION: Monitor your actual traffic patterns and adjust thresholds.
+# NOT DEPLOYED by default; remove metadata.namespace and apply separately if needed.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: bridle-backend-hpa
+  namespace: default
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: bridle-backend
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
