@@ -58,6 +58,9 @@ CONTRACT_FN_REMOVE_AGENT = "remove_agent"
 CONTRACT_FN_SET_KILL_SWITCH = "set_kill_switch"
 CONTRACT_FN_TRANSFER_OWNERSHIP = "transfer_ownership"
 CONTRACT_FN_ACCEPT_OWNERSHIP = "accept_ownership"
+CONTRACT_FN_PREVIEW_SPEND = "preview_spend"
+CONTRACT_FN_CANCEL_OWNERSHIP_TRANSFER = "cancel_ownership_transfer"
+CONTRACT_FN_EXTEND_TTL = "extend_ttl"
 
 TOKEN_FN_TRANSFER = "transfer"  # standard SEP-41 interface, not Bridle-specific
 
@@ -73,6 +76,9 @@ EVENT_AGENT_ADDED = "agent_added"
 EVENT_AGENT_REMOVED = "agent_removed"
 EVENT_OWNERSHIP_TRANSFER_PROPOSED = "ownership_transfer_proposed"
 EVENT_OWNERSHIP_TRANSFERRED = "ownership_transferred"
+EVENT_PREVIEW_SPEND = "preview_spend"
+EVENT_CANCEL_OWNERSHIP_TRANSFER = "cancel_ownership_transfer"
+EVENT_EXTEND_TTL = "extend_ttl"
 
 # --- Contract RejectReason variants (docs/INTERFACE.md, "RejectReason") ----------
 CONTRACT_REJECT_REASONS = (
@@ -278,6 +284,46 @@ class SorobanContractClient:
             ],
             authorizer=agent,
         )
+
+    async def prepare_preview_spend(
+        self, agent: str, destination: str, token_contract_id: str, amount: int
+    ) -> dict:
+        """Preview check_and_record_spend without actually recording it on-chain.
+
+        Returns a dict with the expected spend outcome (approved/rejected,
+        spent_today, remaining_today) so the caller can decide whether to
+        proceed. The contract's preview function returns a SpendReceipt-like
+        map; we decode it here the same way we decode the actual spend outcome.
+        """
+        result = await self._simulate_read(CONTRACT_FN_PREVIEW_SPEND, [
+            scval.to_address(agent),
+            scval.to_address(destination),
+            scval.to_address(token_contract_id),
+            scval.to_int128(amount),
+        ])
+        return _parse_preview_spend(result)
+
+    async def prepare_cancel_ownership_transfer(self, current_owner: str, new_owner: str) -> dict:
+        """Cancel a pending ownership transfer.
+
+        Returns a dict with the result of the cancellation.
+        """
+        result = await self._simulate_read(CONTRACT_FN_CANCEL_OWNERSHIP_TRANSFER, [
+            scval.to_address(current_owner),
+            scval.to_address(new_owner),
+        ])
+        return _parse_cancel_ownership_transfer(result)
+
+    async def prepare_extend_ttl(self, authorizer: str, extra_ledgers: int) -> dict:
+        """Extend the TTL (authorization entry validity) for a given authorizer.
+
+        Returns a dict with the result of the TTL extension.
+        """
+        result = await self._simulate_read(CONTRACT_FN_EXTEND_TTL, [
+            scval.to_address(authorizer),
+            scval.to_int32(extra_ledgers),
+        ])
+        return _parse_extend_ttl(result)
 
     async def prepare_transfer(self, agent: str, destination: str, token_contract_id: str, amount: int) -> PreparedAuthorization:
         return await self._prepare_authorization(
@@ -644,3 +690,71 @@ def parse_reject_reason(native) -> str:
     if isinstance(native, list) and len(native) == 1 and native[0] in CONTRACT_REJECT_REASONS:
         return native[0]
     raise SorobanCallError(f"Unrecognized RejectReason encoding: {native!r}")
+
+
+# --- v0.2.0 parsers --------------------------------------------------------- #
+
+def _parse_preview_spend(value: stellar_xdr.SCVal) -> dict:
+    """Parse the result of `preview_spend`.
+
+    The contract returns a map with fields like:
+    - approved: bool
+    - spent_today: int
+    - remaining_today: int
+    - reason: string (optional, only when rejected)
+    """
+    native = _json_native(scval.to_native(value))
+    if not isinstance(native, dict):
+        raise SorobanCallError(f"Expected preview_spend to decode to a map, got {native!r}")
+
+    result: dict = {}
+    if "approved" in native:
+        result["approved"] = bool(native["approved"])
+    if "spent_today" in native:
+        result["spent_today"] = int(native["spent_today"])
+    if "remaining_today" in native:
+        result["remaining_today"] = int(native["remaining_today"])
+    if "reason" in native:
+        result["reason"] = str(native["reason"])
+    return result
+
+
+def _parse_cancel_ownership_transfer(value: stellar_xdr.SCVal) -> dict:
+    """Parse the result of `cancel_ownership_transfer`.
+
+    The contract returns a map with fields like:
+    - success: bool
+    - message: string (optional)
+    """
+    native = _json_native(scval.to_native(value))
+    if not isinstance(native, dict):
+        raise SorobanCallError(f"Expected cancel_ownership_transfer to decode to a map, got {native!r}")
+
+    result: dict = {}
+    if "success" in native:
+        result["success"] = bool(native["success"])
+    if "message" in native:
+        result["message"] = str(native["message"])
+    return result
+
+
+def _parse_extend_ttl(value: stellar_xdr.SCVal) -> dict:
+    """Parse the result of `extend_ttl`.
+
+    The contract returns a map with fields like:
+    - extended: bool
+    - new_valid_until_ledger: int
+    - message: string (optional)
+    """
+    native = _json_native(scval.to_native(value))
+    if not isinstance(native, dict):
+        raise SorobanCallError(f"Expected extend_ttl to decode to a map, got {native!r}")
+
+    result: dict = {}
+    if "extended" in native:
+        result["extended"] = bool(native["extended"])
+    if "new_valid_until_ledger" in native:
+        result["new_valid_until_ledger"] = int(native["new_valid_until_ledger"])
+    if "message" in native:
+        result["message"] = str(native["message"])
+    return result

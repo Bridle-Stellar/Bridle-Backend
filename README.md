@@ -302,6 +302,8 @@ check passes, 503 otherwise, same body either way:
 - `contract`: `BRIDLE_CONTRACT_ID` is set and is a valid contract address.
   Checking the deployed contract's `version()` needs Bridle Contract v0.2;
   until this backend targets it, `version_check` is `"unavailable"`.
+  v0.2.0 adds `preview_spend`, `cancel_ownership_transfer` and `extend_ttl`
+  functions; the contract version check is pending those deployment.
 
 A failed check's `error` holds a short reason (only the exception type for
 unexpected errors; details go to the log). Each check has a

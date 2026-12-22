@@ -218,6 +218,38 @@ class FakeSorobanClient:
     async def fetch_new_events(self, start_ledger: int, limit: int = 100):
         return []
 
+    async def prepare_preview_spend(self, agent, destination, token_contract_id, amount) -> dict:
+        from stellar_sdk import scval
+        from app.services.soroban_client import CONTRACT_FN_PREVIEW_SPEND, _parse_preview_spend
+
+        result = await self._simulate_read(CONTRACT_FN_PREVIEW_SPEND, [
+            scval.to_address(agent),
+            scval.to_address(destination),
+            scval.to_address(token_contract_id),
+            scval.to_int128(amount),
+        ])
+        return _parse_preview_spend(result)
+
+    async def prepare_cancel_ownership_transfer(self, current_owner, new_owner) -> dict:
+        from stellar_sdk import scval
+        from app.services.soroban_client import CONTRACT_FN_CANCEL_OWNERSHIP_TRANSFER, _parse_cancel_ownership_transfer
+
+        result = await self._simulate_read(CONTRACT_FN_CANCEL_OWNERSHIP_TRANSFER, [
+            scval.to_address(current_owner),
+            scval.to_address(new_owner),
+        ])
+        return _parse_cancel_ownership_transfer(result)
+
+    async def prepare_extend_ttl(self, authorizer, extra_ledgers) -> dict:
+        from stellar_sdk import scval
+        from app.services.soroban_client import CONTRACT_FN_EXTEND_TTL, _parse_extend_ttl
+
+        result = await self._simulate_read(CONTRACT_FN_EXTEND_TTL, [
+            scval.to_address(authorizer),
+            scval.to_int32(extra_ledgers),
+        ])
+        return _parse_extend_ttl(result)
+
     async def close(self) -> None:
         pass
 
