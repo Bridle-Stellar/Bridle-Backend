@@ -60,8 +60,9 @@ async def test_policy_events_are_logged_but_not_transactions(session_factory):
 
 async def test_reingesting_same_spend_does_not_duplicate(session_factory):
     await _ingest(session_factory, real.EVENT_SPEND_APPROVED)
-    txs, _ = await _ingest(session_factory, real.EVENT_SPEND_APPROVED)
+    txs, events = await _ingest(session_factory, real.EVENT_SPEND_APPROVED)
     assert len(txs) == 1
+    assert len(events) == 1
 
 
 def test_every_contract_reject_reason_is_mapped():

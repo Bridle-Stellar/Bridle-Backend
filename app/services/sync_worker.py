@@ -97,14 +97,24 @@ class SyncWorker:
 
 
 async def _ingest_event(db, event: RawContractEvent) -> None:
-    db.add(
-        ContractEvent(
-            ledger=event.ledger,
-            event_type=event.event_type,
-            topic=event.topic,
-            data=json.dumps(event.data),
+    serialized_data = json.dumps(event.data)
+    exists = await db.scalar(
+        select(ContractEvent.id).where(
+            ContractEvent.ledger == event.ledger,
+            ContractEvent.event_type == event.event_type,
+            ContractEvent.topic == event.topic,
+            ContractEvent.data == serialized_data,
         )
     )
+    if exists is None:
+        db.add(
+            ContractEvent(
+                ledger=event.ledger,
+                event_type=event.event_type,
+                topic=event.topic,
+                data=serialized_data,
+            )
+        )
 
     if event.event_type in (EVENT_SPEND_APPROVED, EVENT_SPEND_REJECTED):
         await _ingest_spend_event(db, event)
