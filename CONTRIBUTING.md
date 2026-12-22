@@ -15,6 +15,9 @@ pip install --require-hashes -r requirements-dev.lock  # app + test/lint tools, 
 pip install --no-deps -e sdk/                         # the client SDK, used by the tests
 ```
 
+The repository `Makefile` wraps these commands: `make install`, then
+`make lint`, `make type-check`, `make test` and `make run`.
+
 You don't need a Stellar account, a deployed contract, or a `.env` to run
 the tests. To run the backend against testnet, see the README's "Setup"
 and [docs/INTEGRATION_TESTING.md](docs/INTEGRATION_TESTING.md).
@@ -30,6 +33,10 @@ ruff format .         # CI runs `ruff format --check .`
 mypy                  # config in mypy.ini
 pytest --cov          # fails below the floor in .coveragerc
 ```
+
+Or run the same checks with `make lint`, `make type-check` and `make test`:
+`lint` runs `ruff check .` and `ruff format --check .`, `type-check` runs
+`mypy`, and `test` runs `pytest --cov` with the sync worker off, as CI does.
 
 The SDK must keep working without the server's dependencies. Its own tests
 are in `sdk/tests/` and must not import `app`. To run them the way CI does:

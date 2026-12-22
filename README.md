@@ -151,6 +151,10 @@ uvicorn app.main:app --reload
 
 Then open http://127.0.0.1:8000/docs for interactive OpenAPI docs.
 
+Or use the `Makefile` shortcuts: `make install` installs the locked dev
+dependencies and the SDK, `make run` starts uvicorn with reload, and
+`make lint`, `make type-check` and `make test` run the same checks as CI.
+
 Or with Docker: `docker compose up --build` (local) or see
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production image, reverse
 proxy settings, Prometheus metrics at `GET /metrics`, and SQLite backups.
