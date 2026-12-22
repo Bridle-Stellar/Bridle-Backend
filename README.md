@@ -523,7 +523,14 @@ request:
   It then installs the `mcp` extra and runs the MCP server tests.
 - **integrations** (Python 3.12, 3.13): installs the SDK with LangChain and
   CrewAI, type-checks the adapters and runs their tests.
-- **dependency audit**: `pip-audit` against both lock files.
+
+Dependency auditing lives in its own workflow,
+`.github/workflows/audit.yml` (`dependency audit`): `pip-audit` against both
+lock files on every pull request and push to `main`, plus weekly on a cron
+schedule so advisories published after a merge are still caught. Accepted
+risks go in [`.pip-audit-ignore`](.pip-audit-ignore), one ID per line with a
+comment saying why and when to revisit; the workflow passes each as
+`--ignore-vuln`. Fix or upgrade first — the list is meant to stay empty.
 
 ### Dependencies
 

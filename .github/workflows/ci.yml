@@ -103,19 +103,3 @@ jobs:
         run: >-
           python -m pytest -p no:cacheprovider
           tests/test_agent_tools.py tests/test_integration_langchain.py tests/test_integration_crewai.py
-
-  audit:
-    name: dependency audit
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install pip-audit
-        run: python -m pip install pip-audit
-      - name: Audit locked dependencies
-        # --disable-pip: audit the hash-pinned lock as written, without resolving.
-        run: |
-          pip-audit --disable-pip --require-hashes -r requirements.lock
-          pip-audit --disable-pip --require-hashes -r requirements-dev.lock
