@@ -41,6 +41,19 @@ For local use, `docker compose up --build` does the same with
 `BRIDLE_ENV=development`, publishes the port on 127.0.0.1 only, and keeps
 data in the `bridle-data` volume.
 
+## Software bills of materials
+
+When a GitHub release is published, CI generates CycloneDX 1.6 JSON SBOMs
+for the backend Docker image dependencies and the SDK's installed dependency
+environment. The release includes:
+
+- `bridle-backend-<tag>.cdx.json`
+- `bridle-sdk-<tag>.cdx.json`
+
+The backend SBOM is generated from `requirements.lock`, the exact
+hash-pinned dependency set installed by the Dockerfile. The SDK SBOM is
+generated after installing the SDK into an isolated Python environment.
+
 ## Production settings
 
 | Setting | Recommendation |
