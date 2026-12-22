@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from stellar_sdk.strkey import StrKey
 
 from app.config import get_settings
 from app.database import init_db
@@ -37,6 +38,21 @@ async def lifespan(app: FastAPI):
     client = SorobanContractClient(settings)
     app.state.soroban_client = client
     app.state.policy_cache = PolicyStateCache(client, settings.policy_cache_ttl_seconds)
+
+    if settings.bridle_contract_id and StrKey.is_valid_contract(settings.bridle_contract_id):
+        try:
+            contract_check = await health.check_contract_compatibility(client, settings)
+        except Exception:  # noqa: BLE001 - startup version check should not crash unless configured to fail
+            logger.warning("Startup contract version check failed unexpectedly", exc_info=True)
+            if settings.contract_version_mismatch_action == "fail":
+                await client.close()
+                raise
+            app.state.contract_version_check = None
+        else:
+            if not contract_check["ok"] and settings.contract_version_mismatch_action == "fail":
+                await client.close()
+                raise RuntimeError(contract_check["error"])
+            app.state.contract_version_check = contract_check
 
     worker = SyncWorker(client, settings)
     app.state.sync_worker = worker
