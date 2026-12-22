@@ -59,7 +59,11 @@ router = APIRouter(prefix="/relay", tags=["relay"])
 @router.post(
     "/prepare",
     response_model=PreparedPayment,
-    responses={403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse}},
+    responses={
+        400: {"description": "Invalid amount or token identifier."},
+        403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse},
+        502: {"description": "Soroban RPC failed while preparing authorization entries."},
+    },
     summary="Prepare a guarded payment for signing",
     description=(
         "Runs the fast local policy pre-check and, if it passes, returns two unsigned Soroban "
@@ -109,7 +113,11 @@ async def prepare_payment(
 @router.post(
     "/submit",
     response_model=RelayPaymentResponse,
-    responses={403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse}},
+    responses={
+        400: {"description": "Invalid amount, malformed XDR, or signed entry mismatch."},
+        403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse},
+        502: {"description": "Spend was authorized on-chain, but SEP-41 transfer delivery failed."},
+    },
     summary="Submit a signed payment",
     description=(
         "Submits the agent-signed authorization entries from /relay/prepare. Checks them against "

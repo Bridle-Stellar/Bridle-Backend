@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Path
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,12 +43,16 @@ MAX_PAGE_SIZE = 200
 )
 async def list_transactions(
     db: AsyncSession = Depends(get_db),
-    status: PaymentStatus | None = Query(default=None, description="Filter to only approved or only rejected."),
-    destination: str | None = Query(default=None, description="Filter to a single destination address."),
-    start_date: datetime | None = Query(default=None, description="Inclusive lower bound on created_at (ISO 8601)."),
-    end_date: datetime | None = Query(default=None, description="Exclusive upper bound on created_at (ISO 8601)."),
-    limit: int = Query(default=50, ge=1, le=MAX_PAGE_SIZE),
-    offset: int = Query(default=0, ge=0),
+    status: PaymentStatus | None = Query(default=None, description="Filter to only approved or only rejected.", examples=["approved"]),
+    destination: str | None = Query(
+        default=None,
+        description="Filter to a single destination address.",
+        examples=["GD57XJTA237YNXWO6N3PAJKLZPIDKV77OJK7OCCFHVOZAOC6WQJ5OMDP"],
+    ),
+    start_date: datetime | None = Query(default=None, description="Inclusive lower bound on created_at (ISO 8601).", examples=["2026-10-08T00:00:00Z"]),
+    end_date: datetime | None = Query(default=None, description="Exclusive upper bound on created_at (ISO 8601).", examples=["2026-10-09T00:00:00Z"]),
+    limit: int = Query(default=50, ge=1, le=MAX_PAGE_SIZE, description="Page size (1-200).", examples=[50]),
+    offset: int = Query(default=0, ge=0, description="Zero-based record offset.", examples=[0]),
 ) -> TransactionPage:
     filters = _build_filters(status, destination, start_date, end_date)
 
@@ -103,9 +107,9 @@ async def spend_summary(
 )
 async def stats(
     db: AsyncSession = Depends(get_db),
-    start_date: datetime | None = Query(default=None),
-    end_date: datetime | None = Query(default=None),
-    bucket: str = Query(default="day", pattern="^(hour|day)$", description="Time bucket granularity."),
+    start_date: datetime | None = Query(default=None, description="Inclusive lower bound on created_at (ISO 8601).", examples=["2026-10-08T00:00:00Z"]),
+    end_date: datetime | None = Query(default=None, description="Exclusive upper bound on created_at (ISO 8601).", examples=["2026-10-09T00:00:00Z"]),
+    bucket: str = Query(default="day", pattern="^(hour|day)$", description="Time bucket granularity (`hour` or `day`).", examples=["day"]),
 ) -> StatsResponse:
     filters = _build_filters(None, None, start_date, end_date)
 
@@ -134,9 +138,13 @@ async def stats(
     "/{transaction_id}",
     response_model=TransactionOut,
     summary="Get a single transaction",
+    description="Fetches a single logged payment attempt by its transaction ID.",
     responses={404: {"description": "No transaction with that ID."}},
 )
-async def get_transaction(transaction_id: str, db: AsyncSession = Depends(get_db)) -> TransactionOut:
+async def get_transaction(
+    transaction_id: str = Path(description="Transaction log identifier.", examples=["tx_01J9Z8K7M6N5P4Q3R2S1T0V9WX"]),
+    db: AsyncSession = Depends(get_db),
+) -> TransactionOut:
     tx = await db.get(Transaction, transaction_id)
     if tx is None:
         raise HTTPException(status_code=404, detail="Transaction not found")

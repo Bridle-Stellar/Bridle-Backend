@@ -44,7 +44,17 @@ logger = logging.getLogger("bridle.health")
 router = APIRouter(tags=["meta"])
 
 
-@router.get("/health", summary="Liveness check")
+@router.get(
+    "/health",
+    summary="Liveness check",
+    description="Returns `{\"status\": \"ok\"}` if the HTTP process is alive. Does not check dependencies or count against rate limits.",
+    responses={
+        200: {
+            "description": "Service is alive.",
+            "content": {"application/json": {"example": {"status": "ok"}}},
+        }
+    },
+)
 async def health() -> dict:
     return {"status": "ok"}
 
@@ -52,7 +62,24 @@ async def health() -> dict:
 @router.get(
     "/ready",
     response_model=ReadinessResponse,
-    responses={503: {"description": "At least one dependency check failed.", "model": ReadinessResponse}},
+    responses={
+        503: {
+            "description": "At least one dependency check failed.",
+            "model": ReadinessResponse,
+            "content": {
+                "application/json": {
+                    "example": {
+                        "status": "not_ready",
+                        "checks": {
+                            "database": {"ok": True},
+                            "rpc": {"ok": False, "error": "TimeoutError"},
+                            "contract": {"ok": True, "contract_id": "C...", "version_check": "unavailable"},
+                        },
+                    }
+                }
+            },
+        }
+    },
     summary="Readiness check",
     description="Checks the database, the Soroban RPC endpoint (and that it serves the configured network) and the contract configuration.",
 )
