@@ -11,6 +11,18 @@ from stellar_sdk import xdr as stellar_xdr
 
 from app.services.soroban_client import (
     CONTRACT_REJECT_REASONS,
+    EVENT_AGENT_ADDED,
+    EVENT_AGENT_REMOVED,
+    EVENT_ALLOWLIST_ENTRY_ADDED,
+    EVENT_ALLOWLIST_ENTRY_REMOVED,
+    EVENT_DAILY_CAP_UPDATED,
+    EVENT_KILL_SWITCH_TOGGLED,
+    EVENT_OWNERSHIP_TRANSFER_CANCELLED,
+    EVENT_OWNERSHIP_TRANSFER_PROPOSED,
+    EVENT_OWNERSHIP_TRANSFERRED,
+    EVENT_PER_CALL_MAX_UPDATED,
+    EVENT_SPEND_APPROVED,
+    EVENT_SPEND_REJECTED,
     SorobanCallError,
     _parse_policy_snapshot,
     _parse_spend_outcome,
@@ -18,6 +30,7 @@ from app.services.soroban_client import (
     decode_raw_event,
     parse_spend_outcome_value,
 )
+from tests.fixtures import contract_events as generated
 from tests.fixtures import testnet_interface as real
 
 
@@ -192,12 +205,132 @@ def test_policy_events_from_testnet():
     assert toggled.data == {"active": True}
 
 
+# All 12 events from INTERFACE.md, "Events": the four with real testnet
+# fixtures (testnet_interface.py) plus the eight in contract_events.py,
+# whose provenance is documented there. Expected topic/data written out
+# per event so a shape change in either fixture set fails loudly.
+ALL_EVENT_FIXTURES = [
+    (
+        real.EVENT_SPEND_APPROVED,
+        EVENT_SPEND_APPROVED,
+        f"spend_approved.{real.AGENT}.{real.MERCHANT}",
+        {"amount": 500_000_000, "remaining_today": 9_500_000_000, "spent_today": 500_000_000, "token": real.TOKEN},
+    ),
+    (
+        real.EVENT_SPEND_REJECTED_PER_CALL,
+        EVENT_SPEND_REJECTED,
+        f"spend_rejected.{real.AGENT}.{real.MERCHANT}",
+        {"amount": 4_000_000_000, "reason": ["ExceedsPerCallMax"], "token": real.TOKEN},
+    ),
+    (
+        generated.EVENT_DAILY_CAP_UPDATED,
+        EVENT_DAILY_CAP_UPDATED,
+        "daily_cap_updated",
+        {"new_cap": 20_000_000_000},
+    ),
+    (
+        generated.EVENT_PER_CALL_MAX_UPDATED,
+        EVENT_PER_CALL_MAX_UPDATED,
+        "per_call_max_updated",
+        {"new_max": 5_000_000_000},
+    ),
+    (
+        real.EVENT_KILL_SWITCH_ON,
+        EVENT_KILL_SWITCH_TOGGLED,
+        "kill_switch_toggled",
+        {"active": True},
+    ),
+    (
+        real.EVENT_ALLOWLIST_ENTRY_ADDED,
+        EVENT_ALLOWLIST_ENTRY_ADDED,
+        f"allowlist_entry_added.{real.MERCHANT}",
+        {"category": "compute"},
+    ),
+    (
+        generated.EVENT_ALLOWLIST_ENTRY_REMOVED,
+        EVENT_ALLOWLIST_ENTRY_REMOVED,
+        f"allowlist_entry_removed.{real.MERCHANT}",
+        {},
+    ),
+    (
+        generated.EVENT_AGENT_ADDED,
+        EVENT_AGENT_ADDED,
+        f"agent_added.{real.AGENT}",
+        {},
+    ),
+    (
+        generated.EVENT_AGENT_REMOVED,
+        EVENT_AGENT_REMOVED,
+        f"agent_removed.{real.AGENT}",
+        {},
+    ),
+    (
+        generated.EVENT_OWNERSHIP_TRANSFER_PROPOSED,
+        EVENT_OWNERSHIP_TRANSFER_PROPOSED,
+        f"ownership_transfer_proposed.{real.OWNER}",
+        {"expires_at_ledger": 6195268, "pending_owner": real.MERCHANT},
+    ),
+    (
+        generated.EVENT_OWNERSHIP_TRANSFER_CANCELLED,
+        EVENT_OWNERSHIP_TRANSFER_CANCELLED,
+        f"ownership_transfer_cancelled.{real.OWNER}",
+        {"pending_owner": real.MERCHANT},
+    ),
+    (
+        generated.EVENT_OWNERSHIP_TRANSFERRED,
+        EVENT_OWNERSHIP_TRANSFERRED,
+        f"ownership_transferred.{real.OWNER}",
+        {"new_owner": real.MERCHANT},
+    ),
+]
+
+
+def _decode_fixture(fixture):
+    # Real fixtures are (ledger, tx_hash, topics, value); generated ones
+    # are (topics, value) with no observed ledger/hash to attach.
+    if len(fixture) == 4:
+        return decode_raw_event(*fixture)
+    topics, value = fixture
+    return decode_raw_event(0, "", topics, value)
+
+
+@pytest.mark.parametrize(
+    ("fixture", "event_type", "topic", "data"),
+    ALL_EVENT_FIXTURES,
+    ids=[event_type for _, event_type, _, _ in ALL_EVENT_FIXTURES],
+)
+def test_every_contract_event_parses_from_its_fixture(fixture, event_type, topic, data):
+    event = _decode_fixture(fixture)
+
+    assert event.event_type == event_type
+    assert event.topic == topic
+    assert event.data == data
+
+
+def test_event_fixtures_cover_all_twelve_contract_events():
+    event_types = [_decode_fixture(fixture).event_type for fixture, *_ in ALL_EVENT_FIXTURES]
+
+    assert len(event_types) == 12
+    assert len(set(event_types)) == 12
+
+
+def test_fieldless_events_carry_empty_map_not_void():
+    # INTERFACE.md: agent_added/agent_removed/allowlist_entry_removed data
+    # is an empty ScMap. Decoding must yield {}, not raise or default.
+    for fixture in (
+        generated.EVENT_AGENT_ADDED,
+        generated.EVENT_AGENT_REMOVED,
+        generated.EVENT_ALLOWLIST_ENTRY_REMOVED,
+    ):
+        assert _decode_fixture(fixture).data == {}
+
+
 def test_event_data_holds_no_address_objects():
     # json.dumps in the sync worker would raise on a stellar_sdk Address.
     import json
 
-    for raw in (real.EVENT_SPEND_APPROVED, real.EVENT_SPEND_REJECTED_PER_CALL, real.EVENT_ALLOWLIST_ENTRY_ADDED):
-        event = decode_raw_event(*raw)
+    for fixture, *_ in ALL_EVENT_FIXTURES:
+        event = _decode_fixture(fixture)
         json.dumps(event.data)
         assert "Address" not in event.topic
         assert not any(isinstance(v, Address) for v in event.data.values())
