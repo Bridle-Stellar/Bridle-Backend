@@ -30,7 +30,14 @@ except BridleRejected as e:
     print("blocked:", e.reason, e.message)  # e.g. "daily_cap_exceeded"
 ```
 
-An `async def` agent loop can use `await client.pay_async(...)` instead.
+An `async def` agent loop can use `BridleAsyncClient` (which mirrors the `BridleClient` API and supports `async with`) or `await client.pay_async(...)`:
+
+```python
+from bridle_sdk import BridleAsyncClient
+
+async with BridleAsyncClient(relay_url="https://your-bridle-instance", agent_secret_key="S...", api_key="brdl_...") as client:
+    result = await client.pay(destination="GDESTINATION...", amount="1000000", token="native")
+```
 
 ### The relay doesn't get to choose what you sign
 
