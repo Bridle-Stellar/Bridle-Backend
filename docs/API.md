@@ -125,7 +125,7 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   "transfer_valid_until_ledger": 123456
 }
 ```
-Errors: `400` (invalid amount), `403` (rejected by policy pre-check), `502` (Soroban RPC prepare failure).
+Errors: `400` (invalid amount), `403` (rejected by policy pre-check), `502` (Soroban RPC simulation failed, `detail.error = "relay_simulation_failed"`), `504` (Soroban RPC timed out, `detail.error = "relay_rpc_timeout"`). RPC failures write no transaction row.
 
 ### `POST /relay/submit`
 Verifies and submits signed authorization entries. Calls `check_and_record_spend` and, only if authorized, submits the SEP-41 `transfer`. Auth: **API Key**.
@@ -165,7 +165,7 @@ Rejected (`403 Forbidden`):
   }
 }
 ```
-Errors: `400` (invalid amount/XDR/mismatch), `403` (policy rejection or `upstream_error`), `502` (authorized on-chain but transfer delivery failed).
+Errors: `400` (invalid amount/XDR/mismatch), `403` (policy rejection), `502` (Soroban RPC simulation failed with `detail.error = "relay_simulation_failed"`, or authorized on-chain but transfer delivery failed with `detail.error = "relay_delivery_failed"`), `504` (Soroban RPC timed out, `detail.error = "relay_rpc_timeout"`). RPC simulation failures and timeouts write no transaction row.
 
 ---
 

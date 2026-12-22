@@ -16,8 +16,10 @@ This document maps HTTP status codes, API rejection reasons, and SDK exceptions 
 | `404 Not Found` | `/metrics` | `METRICS_ENABLED` is `false` on the server. | Enable `METRICS_ENABLED=true` if Prometheus scraping is desired. |
 | `422 Unprocessable Entity` | All routes with body/query validation | FastAPI/Pydantic request validation failed (missing required field or invalid type/pattern). | Check the request schema in [`docs/API.md`](API.md). |
 | `429 Too Many Requests` | Rate-limited routes | Client exceeded the configured rate limit. | Wait for `Retry-After` seconds before retrying. |
-| `502 Bad Gateway` | `/relay/prepare`, `/relay/x402/prepare` | Soroban RPC failed while preparing unsigned authorization entries (`SorobanCallError`). | Check Soroban RPC health and retry. |
-| `502 Bad Gateway` | `/relay/submit` | Spend was authorized and recorded on-chain, but SEP-41 transfer submission failed. | Check the logged `transaction_id` in `/transactions` for manual follow-up. |
+| `502 Bad Gateway` | `/relay/prepare`, `/relay/submit` | Soroban RPC simulation or submission failed (`detail.error = "relay_simulation_failed"`). Nothing was recorded and no transaction row was written. | Check Soroban RPC health and retry. |
+| `502 Bad Gateway` | `/relay/x402/prepare`, `/relay/x402/authorize` | Soroban RPC failed while preparing or submitting the x402 authorization entry (`SorobanCallError`). | Check Soroban RPC health and retry. |
+| `502 Bad Gateway` | `/relay/submit` | Spend was authorized and recorded on-chain, but SEP-41 transfer delivery failed (`detail.error = "relay_delivery_failed"`). | Check the logged `transaction_id` in `/transactions` and Soroban RPC health before retrying; do not retry blindly. |
+| `504 Gateway Timeout` | `/relay/prepare`, `/relay/submit` | The Soroban RPC call exceeded `REQUEST_TIMEOUT_SECONDS` (`detail.error = "relay_rpc_timeout"`). Nothing was recorded and no transaction row was written. | Check Soroban RPC health and retry in a few seconds. |
 | `502 Bad Gateway` | `/policy` | Policy could not be read from the chain (or timed out). Never returns a default policy. | Check Soroban RPC connectivity and `BRIDLE_CONTRACT_ID`. |
 | `503 Service Unavailable` | `/ready` | One or more readiness checks (`database`, `rpc`, `contract`) failed or timed out. | Inspect the `checks` object in the response body to see which dependency failed. |
 
@@ -32,7 +34,7 @@ Returned inside `detail.rejection.reason` on `403 Forbidden` responses (and stor
 | `daily_cap_exceeded` | The requested `amount` plus `spent_today` exceeds `daily_cap`. | Wait for the daily period reset or ask the owner to raise `daily_cap` via `/policy/daily-cap`. |
 | `kill_switch_active` | The policy kill switch is currently enabled. | Ask the owner to deactivate it via `/policy/kill-switch` before retrying. |
 | `chain_authorization_denied` | On-chain `check_and_record_spend` returned unauthorized (e.g. policy changed after pre-check or agent not registered). | Check `detail.rejection.message` and `/policy?fresh=true`; ensure the agent is registered and within policy. |
-| `upstream_error` | The relay could not reach the policy contract during `submit_check_and_record_spend` (or pre-check failed without a specific reason). | Verify Soroban RPC availability and retry. |
+| `upstream_error` | `/relay/x402/authorize` could not reach the policy contract during `submit_check_and_record_spend`, or a pre-check failed without a specific reason. `/relay/submit` reports RPC failures as structured `502`/`504` responses instead (`relay_simulation_failed` / `relay_rpc_timeout`) and writes no transaction row. | Verify Soroban RPC availability and retry. |
 
 ## SDK Exceptions (`sdk/bridle_sdk/exceptions.py`)
 

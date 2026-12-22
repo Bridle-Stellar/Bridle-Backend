@@ -14,6 +14,7 @@ Tests never touch a real Soroban RPC endpoint or a real database file:
 
 from __future__ import annotations
 
+import asyncio
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -106,6 +107,10 @@ class FakeSorobanClient:
 
     policy_reads: int = 0
     read_error: Exception | None = None
+    prepare_error: Exception | None = None
+    submit_error: Exception | None = None
+    prepare_delay: float = 0.0
+    submit_delay: float = 0.0
 
     async def get_policy_view(self) -> PolicyView:
         """Expands `policy` into the full get_policy()/get_spend_status() pair."""
@@ -133,6 +138,10 @@ class FakeSorobanClient:
         )
 
     async def prepare_check_and_record_spend(self, agent, destination, token_contract_id, amount) -> PreparedAuthorization:
+        if self.prepare_delay:
+            await asyncio.sleep(self.prepare_delay)
+        if self.prepare_error is not None:
+            raise self.prepare_error
         from stellar_sdk import scval
 
         from app.services.soroban_client import CONTRACT_FN_CHECK_AND_RECORD_SPEND
@@ -146,6 +155,10 @@ class FakeSorobanClient:
         return PreparedAuthorization(entry_xdr=entry_xdr, valid_until_ledger=TEST_VALID_UNTIL_LEDGER)
 
     async def prepare_transfer(self, agent, destination, token_contract_id, amount) -> PreparedAuthorization:
+        if self.prepare_delay:
+            await asyncio.sleep(self.prepare_delay)
+        if self.prepare_error is not None:
+            raise self.prepare_error
         from stellar_sdk import scval
 
         from app.services.soroban_client import TOKEN_FN_TRANSFER
@@ -180,6 +193,10 @@ class FakeSorobanClient:
         return PreparedX402Payment(transaction_xdr=tx.to_xdr(), entry_xdr=entry_xdr, valid_until_ledger=TEST_VALID_UNTIL_LEDGER)
 
     async def submit_check_and_record_spend(self, signed_entry_xdr: str) -> SpendAuthorization:
+        if self.submit_delay:
+            await asyncio.sleep(self.submit_delay)
+        if self.submit_error is not None:
+            raise self.submit_error
         self.spend_calls.append(signed_entry_xdr)
         if not self.authorize:
             return SpendAuthorization(authorized=False, tx_hash="", reason=self.authorization_reason or "denied on-chain")

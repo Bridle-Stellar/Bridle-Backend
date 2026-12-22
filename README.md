@@ -334,6 +334,14 @@ Rejected (403) — `rejection.reason` is one of `destination_not_allowlisted`,
 {"detail": {"status": "rejected", "transaction_id": "...", "rejection": {"reason": "daily_cap_exceeded", "message": "..."}}}
 ```
 
+RPC failures on `/relay/prepare` and `/relay/submit` return a structured error
+with retry guidance and write **no** transaction row: `502` with
+`detail.error = "relay_simulation_failed"` when simulation/submission fails, or
+`504` with `detail.error = "relay_rpc_timeout"` when the RPC call exceeds
+`REQUEST_TIMEOUT_SECONDS`. A transfer that fails *after* on-chain authorization
+is different: it is logged as approved-but-undelivered and returns `502` with
+`detail.error = "relay_delivery_failed"`.
+
 ### `POST /relay/x402/prepare` + `POST /relay/x402/authorize` — x402 payments
 
 Used by `BridleClient.fetch()`; see [docs/X402_DESIGN.md](docs/X402_DESIGN.md).
