@@ -168,6 +168,13 @@ class Settings(BaseSettings):
         description="GET /ready reuses its last result for this long, so frequent probes don't each cost an RPC call.",
     )
 
+    # --- Relay idempotency -------------------------------------------------------------
+    idempotency_ttl_seconds: float = Field(
+        default=86400.0,
+        gt=0,
+        description="How long (in seconds) an Idempotency-Key result is retained for relay retries (default 24 hours).",
+    )
+
     metrics_enabled: bool = Field(default=True, description="Serve Prometheus metrics at GET /metrics (API key required).")
 
     # --- Logging -------------------------------------------------------------------------
