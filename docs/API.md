@@ -211,6 +211,14 @@ Paginated transaction log (newest first). Query params: `status` (`approved` | `
 curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions?limit=10&offset=0"
 ```
 
+### `GET /transactions/export`
+Stream all matching transactions as CSV (`format=csv`, default) or JSON (`format=json`) without loading all rows into memory. Supports the same `status`, `destination`, `start_date`, and `end_date` filters as `GET /transactions`. Amounts are serialized as exact strings, and CSV cells starting with formula-injection characters (`=`, `+`, `-`, `@`, `\t`, `\r`) are prefixed with `'`. Auth: **API Key**.
+
+```bash
+curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions/export?format=csv&status=approved" -o transactions.csv
+curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions/export?format=json" -o transactions.json
+```
+
 ### `GET /transactions/summary`
 Current UTC day spend summary from live on-chain policy. Auth: **API Key**.
 

@@ -348,6 +348,7 @@ paid API's facilitator settles it.
 
 ```bash
 curl "http://localhost:8000/transactions?status=rejected&limit=20"
+curl "http://localhost:8000/transactions/export?format=csv&status=approved" -o transactions.csv
 curl "http://localhost:8000/transactions/summary"
 curl "http://localhost:8000/transactions/stats?bucket=day"
 curl "http://localhost:8000/transactions/{id}"
@@ -634,7 +635,7 @@ app/
     metrics.py       GET /metrics (Prometheus; API key required)
     relay.py         POST /relay/prepare, POST /relay/submit
     x402.py          POST /relay/x402/prepare, POST /relay/x402/authorize
-    transactions.py  GET /transactions, /transactions/summary, /transactions/stats
+    transactions.py  GET /transactions, /transactions/export, /transactions/summary, /transactions/stats
     policy.py        GET /policy, POST /policy/* (owner-only contract calls, see above)
   services/
     soroban_client.py   All Soroban RPC interaction lives here — see its module docstring
