@@ -85,6 +85,7 @@ class Transaction(Base):
     __table_args__ = (
         Index("ix_transactions_status_created_at", "status", "created_at"),
         Index("ix_transactions_destination_created_at", "destination", "created_at"),
+        Index("ix_transactions_agent_status_created_at", "agent", "status", "created_at"),
     )
 
 

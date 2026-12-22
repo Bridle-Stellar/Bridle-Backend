@@ -634,7 +634,7 @@ app/
     metrics.py       GET /metrics (Prometheus; API key required)
     relay.py         POST /relay/prepare, POST /relay/submit
     x402.py          POST /relay/x402/prepare, POST /relay/x402/authorize
-    transactions.py  GET /transactions, /transactions/summary, /transactions/stats
+    transactions.py  GET /transactions, /transactions/summary, /transactions/summary/by-agent, /transactions/stats
     policy.py        GET /policy, POST /policy/* (owner-only contract calls, see above)
   services/
     soroban_client.py   All Soroban RPC interaction lives here — see its module docstring

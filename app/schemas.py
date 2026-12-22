@@ -199,9 +199,19 @@ class StatsBucket(BaseModel):
     approved_amount: float
 
 
+class AgentSpend(BaseModel):
+    agent: str | None = Field(description="Agent Stellar address, or null for spends without an agent (e.g., from sync worker).")
+    total_spent: float
+    payment_count: int
+
+
 class StatsResponse(BaseModel):
     by_destination: list[DestinationSpend]
     over_time: list[StatsBucket]
+
+
+class AgentSummaryResponse(BaseModel):
+    by_agent: list[AgentSpend]
 
 
 # ---------------------------------------------------------------------------

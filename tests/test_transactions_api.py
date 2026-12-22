@@ -137,3 +137,122 @@ async def test_summary_reflects_live_policy_state(client, fake_client):
 async def test_get_single_transaction_not_found(client):
     response = await client.get("/transactions/does-not-exist")
     assert response.status_code == 404
+
+
+async def test_summary_by_agent_sums_only_approved(client, session_factory):
+    """Agent spend summary should only count approved transactions."""
+    agent_a = "GAAAA0000000000000000000000000000000000000000000000001"
+    agent_b = "GBBBB0000000000000000000000000000000000000000000000001"
+    now = datetime.now(timezone.utc)
+
+    await _seed(
+        session_factory,
+        [
+            {
+                **_row(DEST_A, 10.0, PaymentStatus.APPROVED, now),
+                "agent": agent_a,
+            },
+            {
+                **_row(DEST_A, 5.0, PaymentStatus.APPROVED, now),
+                "agent": agent_a,
+            },
+            {
+                **_row(DEST_A, 999.0, PaymentStatus.REJECTED, now, RejectionReason.DAILY_CAP_EXCEEDED),
+                "agent": agent_a,
+            },
+            {
+                **_row(DEST_B, 20.0, PaymentStatus.APPROVED, now),
+                "agent": agent_b,
+            },
+            {
+                **_row(DEST_B, 1.0, PaymentStatus.APPROVED, now),
+                "agent": None,  # No agent (e.g., from sync worker)
+            },
+        ],
+    )
+
+    result = (await client.get("/transactions/summary/by-agent")).json()
+    by_agent = {row["agent"]: row for row in result["by_agent"]}
+
+    # Agent A: 10 + 5 = 15 (rejected 999 not counted)
+    assert by_agent[agent_a]["total_spent"] == 15.0
+    assert by_agent[agent_a]["payment_count"] == 2
+
+    # Agent B: 20
+    assert by_agent[agent_b]["total_spent"] == 20.0
+    assert by_agent[agent_b]["payment_count"] == 1
+
+    # None agent: 1
+    assert by_agent[None]["total_spent"] == 1.0
+    assert by_agent[None]["payment_count"] == 1
+
+
+async def test_summary_by_agent_filters_by_date_range(client, session_factory):
+    """Agent spend summary should respect date filters."""
+    agent_a = "GAAAA0000000000000000000000000000000000000000000000001"
+    old = datetime.now(timezone.utc) - timedelta(days=2)
+    recent = datetime.now(timezone.utc)
+
+    await _seed(
+        session_factory,
+        [
+            {
+                **_row(DEST_A, 10.0, PaymentStatus.APPROVED, old),
+                "agent": agent_a,
+            },
+            {
+                **_row(DEST_A, 5.0, PaymentStatus.APPROVED, recent),
+                "agent": agent_a,
+            },
+        ],
+    )
+
+    # Without filter: should get both
+    result_all = (await client.get("/transactions/summary/by-agent")).json()
+    assert result_all["by_agent"][0]["total_spent"] == 15.0
+
+    # With start_date filter: should get only recent
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    result_recent = (await client.get("/transactions/summary/by-agent", params={"start_date": cutoff})).json()
+    assert result_recent["by_agent"][0]["total_spent"] == 5.0
+    assert result_recent["by_agent"][0]["agent"] == agent_a
+
+
+async def test_summary_by_agent_ordered_by_spend_desc(client, session_factory):
+    """Agent spend summary should be ordered by total spend descending."""
+    agent_a = "GAAAA0000000000000000000000000000000000000000000000001"
+    agent_b = "GBBBB0000000000000000000000000000000000000000000000001"
+    agent_c = "GCCCC0000000000000000000000000000000000000000000000001"
+    now = datetime.now(timezone.utc)
+
+    await _seed(
+        session_factory,
+        [
+            {
+                **_row(DEST_A, 100.0, PaymentStatus.APPROVED, now),
+                "agent": agent_c,
+            },
+            {
+                **_row(DEST_A, 50.0, PaymentStatus.APPROVED, now),
+                "agent": agent_b,
+            },
+            {
+                **_row(DEST_A, 25.0, PaymentStatus.APPROVED, now),
+                "agent": agent_a,
+            },
+        ],
+    )
+
+    result = (await client.get("/transactions/summary/by-agent")).json()
+    agents = [row["agent"] for row in result["by_agent"]]
+
+    assert agents == [agent_c, agent_b, agent_a]
+    assert result["by_agent"][0]["total_spent"] == 100.0
+    assert result["by_agent"][1]["total_spent"] == 50.0
+    assert result["by_agent"][2]["total_spent"] == 25.0
+
+
+async def test_summary_by_agent_empty_result(client):
+    """Agent spend summary should return empty list when no transactions."""
+    result = (await client.get("/transactions/summary/by-agent")).json()
+    assert result["by_agent"] == []
