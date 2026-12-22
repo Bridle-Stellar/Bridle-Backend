@@ -8,6 +8,7 @@ repo's stated non-goals — see README "Tuning the sync worker" for how to
 adjust the interval.
 """
 
+
 from __future__ import annotations
 
 import asyncio
