@@ -49,6 +49,7 @@ CONTRACT_FN_INITIALIZE = "initialize"
 CONTRACT_FN_CHECK_AND_RECORD_SPEND = "check_and_record_spend"
 CONTRACT_FN_GET_POLICY = "get_policy"
 CONTRACT_FN_GET_SPEND_STATUS = "get_spend_status"
+CONTRACT_FN_PREVIEW_SPEND = "preview_spend"
 CONTRACT_FN_UPDATE_DAILY_CAP = "update_daily_cap"
 CONTRACT_FN_UPDATE_PER_CALL_MAX = "update_per_call_max"
 CONTRACT_FN_ADD_ALLOWLIST_ENTRY = "add_allowlist_entry"
@@ -242,6 +243,20 @@ class SorobanContractClient:
         failing fails the whole read; there is no partial result."""
         snapshot, status = await asyncio.gather(self.get_policy_snapshot(), self.get_spend_status())
         return PolicyView(snapshot=snapshot, status=status, fetched_at=datetime.now(timezone.utc))
+
+    async def preview_spend(self, agent_public_key: str, destination: str, token: str, amount: int) -> _SpendOutcome:
+        """Simulate the contract's read-only preview_spend without writing anything on-chain."""
+        token_contract_id = resolve_token_contract_id(token, self._settings.network_passphrase)
+        result = await self._simulate_read(
+            CONTRACT_FN_PREVIEW_SPEND,
+            [
+                scval.to_address(agent_public_key),
+                scval.to_address(destination),
+                scval.to_address(token_contract_id),
+                scval.to_int128(amount),
+            ],
+        )
+        return parse_spend_outcome_value(result)
 
     async def rpc_network_passphrase(self) -> str:
         """The passphrase of the network the RPC endpoint serves (getNetwork)."""
