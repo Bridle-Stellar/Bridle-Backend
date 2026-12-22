@@ -49,6 +49,9 @@ CONTRACT_FN_INITIALIZE = "initialize"
 CONTRACT_FN_CHECK_AND_RECORD_SPEND = "check_and_record_spend"
 CONTRACT_FN_GET_POLICY = "get_policy"
 CONTRACT_FN_GET_SPEND_STATUS = "get_spend_status"
+# Read-only dry run of check_and_record_spend, added in Bridle Contract v0.2.
+# Simulating it against a v0.1 instance fails with an unknown-function error.
+CONTRACT_FN_PREVIEW_SPEND = "preview_spend"
 CONTRACT_FN_UPDATE_DAILY_CAP = "update_daily_cap"
 CONTRACT_FN_UPDATE_PER_CALL_MAX = "update_per_call_max"
 CONTRACT_FN_ADD_ALLOWLIST_ENTRY = "add_allowlist_entry"
@@ -242,6 +245,21 @@ class SorobanContractClient:
         failing fails the whole read; there is no partial result."""
         snapshot, status = await asyncio.gather(self.get_policy_snapshot(), self.get_spend_status())
         return PolicyView(snapshot=snapshot, status=status, fetched_at=datetime.now(timezone.utc))
+
+    async def preview_spend(self, agent: str, destination: str, token_contract_id: str, amount: int) -> SpendOutcome:
+        """Read-only dry run of check_and_record_spend: same arguments, same
+        SpendOutcome, no authorization and nothing written. Advisory only —
+        state can change before a real spend lands."""
+        result = await self._simulate_read(
+            CONTRACT_FN_PREVIEW_SPEND,
+            [
+                scval.to_address(agent),
+                scval.to_address(destination),
+                scval.to_address(token_contract_id),
+                scval.to_int128(amount),
+            ],
+        )
+        return parse_spend_outcome_value(result)
 
     async def rpc_network_passphrase(self) -> str:
         """The passphrase of the network the RPC endpoint serves (getNetwork)."""
@@ -599,14 +617,14 @@ def _parse_spend_status(value: stellar_xdr.SCVal) -> SpendStatus:
 
 
 @dataclass(frozen=True)
-class _SpendOutcome:
+class SpendOutcome:
     approved: bool
     reason: str | None = None  # RejectReason variant name, e.g. "ExceedsPerCallMax"
     spent_today: int | None = None
     remaining_today: int | None = None
 
 
-def _parse_spend_outcome(result_meta_xdr: str | None) -> _SpendOutcome:
+def _parse_spend_outcome(result_meta_xdr: str | None) -> SpendOutcome:
     if not result_meta_xdr:
         raise SorobanCallError("Transaction succeeded but returned no result metadata.")
     meta = stellar_xdr.TransactionMeta.from_xdr(result_meta_xdr)
@@ -618,7 +636,7 @@ def _parse_spend_outcome(result_meta_xdr: str | None) -> _SpendOutcome:
     return parse_spend_outcome_value(body.soroban_meta.return_value)
 
 
-def parse_spend_outcome_value(value: stellar_xdr.SCVal) -> _SpendOutcome:
+def parse_spend_outcome_value(value: stellar_xdr.SCVal) -> SpendOutcome:
     """`SpendOutcome` is a tuple-variant union: Vec[Symbol("Approved"),
     SpendReceipt map] or Vec[Symbol("Rejected"), Vec[Symbol(<RejectReason>)]]."""
     native = scval.to_native(value)
@@ -628,13 +646,13 @@ def parse_spend_outcome_value(value: stellar_xdr.SCVal) -> _SpendOutcome:
 
     if tag == "Approved":
         receipt = _as_map(payload, "SpendReceipt")
-        return _SpendOutcome(
+        return SpendOutcome(
             approved=True,
             spent_today=_field(receipt, "spent_today", int, "SpendReceipt"),
             remaining_today=_field(receipt, "remaining_today", int, "SpendReceipt"),
         )
     if tag == "Rejected":
-        return _SpendOutcome(approved=False, reason=parse_reject_reason(payload))
+        return SpendOutcome(approved=False, reason=parse_reject_reason(payload))
     raise SorobanCallError(f"Unrecognized SpendOutcome variant: {tag!r}")
 
 
