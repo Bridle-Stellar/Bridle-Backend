@@ -98,6 +98,25 @@ relay submits both calls. To pay an API that speaks x402 (HTTP 402 with a
 `PAYMENT-REQUIRED` header), use `BridleClient.fetch()` instead; see
 "Paying x402 APIs" below.
 
+### Dry-run mode
+
+Pass `?dry_run=true` to `POST /relay/submit` to simulate the full payment flow without submitting to the chain or logging the attempt:
+
+```
+POST /relay/submit?dry_run=true {agent_key, destination, amount, token, signed entries}
+        ├─ decode + cross-check signed entries
+        ├─ run local policy pre-check
+        ├─ if rejected: return 403 (and log the rejection as a client error)
+        ├─ if approved in dry-run:
+        │  ├─ skip check_and_record_spend submission
+        │  ├─ skip SEP-41 transfer submission
+        │  ├─ skip transaction logging
+        │  └─ return 200 with simulated spent_today and remaining_today
+        └─ response includes dry_run: true
+```
+
+Dry-run is useful for integrators testing the full relay without paying: it validates signatures, checks policy, and simulates what would be approved, all without touching the chain or the transaction log. Policy rejections (kill switch, over cap, not allowlisted) are still returned as rejections and logged as client errors.
+
 ## Architecture
 
 ```

@@ -27,7 +27,7 @@ async def _prepare(client, destination=DEST, amount="1000000", token="native"):
     )
 
 
-async def _submit(client, prepared: dict, agent_public_key=None, destination=DEST, amount="1000000", token="native"):
+async def _submit(client, prepared: dict, agent_public_key=None, destination=DEST, amount="1000000", token="native", dry_run=False):
     return await client.post(
         "/relay/submit",
         json={
@@ -38,6 +38,7 @@ async def _submit(client, prepared: dict, agent_public_key=None, destination=DES
             "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT),
             "transfer_auth_entry_xdr": sign_entry(prepared["transfer_auth_entry_xdr"], AGENT),
         },
+        params={"dry_run": dry_run},
     )
 
 
@@ -53,6 +54,7 @@ async def test_approved_payment_end_to_end(client, fake_client):
     assert body["payment_tx_hash"]
     assert body["contract_tx_hash"]
     assert body["spent_today"] == 1_000_000
+    assert body["dry_run"] is False
     assert len(fake_client.spend_calls) == 1
     assert len(fake_client.transfer_calls) == 1
 
@@ -118,3 +120,92 @@ async def test_every_attempt_is_logged_regardless_of_outcome(client, fake_client
 async def test_non_integer_amount_is_a_400(client):
     response = await _prepare(client, amount="not-a-number")
     assert response.status_code == 400
+
+
+# --- Dry-run tests ---------------------------------------------------------------
+
+
+async def test_dry_run_simulates_approval_without_submitting(client, fake_client):
+    """Dry-run passes validation and returns approved, but doesn't submit to chain."""
+    prepared = (await _prepare(client)).json()
+
+    response = await _submit(client, prepared, dry_run=True)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "approved"
+    assert body["dry_run"] is True
+    assert body["transaction_id"] == ""  # no transaction logged
+    assert body["payment_tx_hash"] is None  # no actual submission
+    assert body["contract_tx_hash"] is None
+    # spent_today and remaining_today are simulated
+    assert body["spent_today"] == 1_000_000
+    assert body["remaining_today"] == 9_000_000  # daily_cap in fixtures is 10_000_000
+    # Crucially: no actual chain calls were made
+    assert len(fake_client.spend_calls) == 0
+    assert len(fake_client.transfer_calls) == 0
+
+
+async def test_dry_run_does_not_create_transaction_log(client, fake_client):
+    """Dry-run approval must not create a log entry."""
+    prepared = (await _prepare(client)).json()
+
+    await _submit(client, prepared, dry_run=True)
+
+    log = await client.get("/transactions")
+    assert log.json()["total"] == 0  # nothing logged
+
+
+async def test_dry_run_still_validates_signed_entries(client, fake_client):
+    """Dry-run must reject tampered signatures before returning approval."""
+    prepared = (await _prepare(client)).json()
+
+    response = await _submit(client, prepared, amount="9999999", dry_run=True)
+
+    assert response.status_code == 400  # validation error caught before dry-run logic
+
+
+async def test_dry_run_still_validates_destination(client, fake_client):
+    """Dry-run must still check allowlist and policy pre-conditions.
+
+    Here, we prepare with one destination, then update policy to block it
+    before submitting, so the precheck catches it in dry-run.
+    """
+    prepared = (await _prepare(client)).json()
+    # Change fake policy to no longer allow the destination
+    fake_client.policy = default_policy(allowlist=[])
+
+    response = await _submit(client, prepared, dry_run=True)
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["rejection"]["reason"] == "destination_not_allowlisted"
+
+
+async def test_dry_run_logs_rejection_on_precheck_failure(client, fake_client):
+    """Policy rejections (precheck) are still logged even in dry-run, since they're client errors."""
+    # Set up policy rejection *after* preparing with valid policy
+    prepared = (await _prepare(client)).json()
+    fake_client.policy = default_policy(kill_switch_active=True)
+
+    response = await _submit(client, prepared, dry_run=True)
+
+    assert response.status_code == 403
+    log = await client.get("/transactions")
+    # Rejection is logged because it's caught before dry-run logic
+    assert log.json()["items"][0]["status"] == "rejected"
+    assert log.json()["items"][0]["rejection_reason"] == "kill_switch_active"
+
+
+async def test_dry_run_respects_policy_in_simulation(client, fake_client):
+    """Dry-run simulated spent/remaining amounts should reflect actual policy state."""
+    fake_client.policy = default_policy(spent_today=5_000_000, daily_cap=10_000_000)
+    prepared = (await _prepare(client, amount="2000000")).json()
+
+    response = await _submit(client, prepared, amount="2000000", dry_run=True)
+
+    assert response.status_code == 200
+    body = response.json()
+    # Simulated values: spent_today + requested = 5_000_000 + 2_000_000 = 7_000_000
+    # remaining_today = daily_cap - (spent_today + requested) = 10_000_000 - 7_000_000 = 3_000_000
+    assert body["spent_today"] == 7_000_000
+    assert body["remaining_today"] == 3_000_000

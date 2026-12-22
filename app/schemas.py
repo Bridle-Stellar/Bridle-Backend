@@ -79,7 +79,7 @@ class RelayPaymentResponse(BaseModel):
     """Result of a submitted relay attempt. `status` is always present; the rest depends on outcome."""
 
     status: PaymentStatus
-    transaction_id: str = Field(description="ID of the log row for this attempt (see /transactions/{id}).")
+    transaction_id: str = Field(description="ID of the log row for this attempt (see /transactions/{id}). Empty for dry-run.")
     destination: str
     amount: str
     token: str
@@ -91,6 +91,10 @@ class RelayPaymentResponse(BaseModel):
         default=None, description="Total spend for the current UTC day, per the contract, after this payment."
     )
     remaining_today: float | None = Field(default=None, description="Remaining daily budget after this payment.")
+    dry_run: bool = Field(
+        default=False,
+        description="True if this was a dry-run; no transaction was submitted or logged.",
+    )
 
 
 # ---------------------------------------------------------------------------

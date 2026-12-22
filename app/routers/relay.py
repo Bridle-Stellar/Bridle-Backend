@@ -12,7 +12,8 @@ and "here's what I signed." The client SDK hides this behind one
   POST /relay/prepare  — declare a payment, get back unsigned entries to sign.
   POST /relay/submit   — submit the signed entries; this is where policy is
                          actually enforced and the transaction outcome is
-                         decided and logged.
+                         decided and logged. Accepts ?dry_run=true to simulate
+                         without submitting or logging.
 
 NOTE ON STATUS CODES: a policy violation is a client error (the request as
 given cannot be authorized under current policy), so /relay/submit returns
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -114,11 +115,13 @@ async def prepare_payment(
     description=(
         "Submits the agent-signed authorization entries from /relay/prepare. Checks them against "
         "on-chain policy via check_and_record_spend and, only if approved, submits the SEP-41 "
-        "transfer. Every attempt is logged regardless of outcome."
+        "transfer. Every attempt is logged regardless of outcome. Pass ?dry_run=true to simulate "
+        "the full flow without submitting to the chain or creating a log entry."
     ),
 )
 async def submit_payment(
     payload: RelaySubmitRequest,
+    dry_run: bool = Query(False, description="If true, simulate without submitting or logging."),
     db: AsyncSession = Depends(get_db),
     client: SorobanContractClient = Depends(get_soroban_client),
     cache: PolicyStateCache = Depends(get_policy_cache),
@@ -136,10 +139,24 @@ async def submit_payment(
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
+        # Log rejection even in dry-run, since it's a client error detected before chain interaction
         tx = await _log(
             db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message
         )
         raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
+
+    # Dry-run: skip chain submissions and logging, return simulated approval
+    if dry_run:
+        return RelayPaymentResponse(
+            status=PaymentStatus.APPROVED,
+            transaction_id="",  # dry-run, no transaction logged
+            destination=payload.destination,
+            amount=payload.amount,
+            token=payload.token,
+            dry_run=True,
+            spent_today=policy.spent_today + amount,
+            remaining_today=policy.daily_cap - (policy.spent_today + amount),
+        )
 
     try:
         authorization = await client.submit_check_and_record_spend(payload.spend_auth_entry_xdr)
