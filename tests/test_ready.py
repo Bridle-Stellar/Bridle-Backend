@@ -74,6 +74,32 @@ async def test_database_down_is_503(client):
     assert response.json()["checks"]["database"] == {"ok": False, "error": "OSError"}
 
 
+async def test_database_check_uses_no_raw_text(client, monkeypatch):
+    """The database check must not construct its liveness query with sqlalchemy.text().
+    It should use an ORM expression (select(literal(1))) so SQLAlchemy handles
+    quoting and there is no string interpolation path at all."""
+    import sqlalchemy
+
+    _use_settings()
+    text_calls: list[str] = []
+    original_text = sqlalchemy.text
+
+    def spy_text(query: str):
+        text_calls.append(query)
+        return original_text(query)
+
+    monkeypatch.setattr(sqlalchemy, "text", spy_text)
+    # Also patch wherever health.py imported it from (the module's own namespace)
+    import app.routers.health as health_module
+
+    monkeypatch.setattr(health_module, "text", spy_text, raising=False)
+
+    response = await client.get("/ready")
+    assert response.status_code == 200
+    assert response.json()["checks"]["database"]["ok"] is True
+    assert text_calls == [], f"database check called sqlalchemy.text() with: {text_calls}"
+
+
 async def test_slow_check_times_out(client, fake_client):
     import asyncio
 

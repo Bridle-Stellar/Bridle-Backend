@@ -64,7 +64,7 @@ async def test_v0_1_database_is_adopted_and_keeps_its_rows(tmp_path):
     await migrate(engine)
     revision, diff, _ = await _state(engine)
     async with engine.connect() as connection:
-        tx = (await connection.execute(text("SELECT status, amount FROM transactions WHERE id = 'tx1'"))).one()
+        tx = (await connection.execute(text("SELECT status, amount FROM transactions WHERE id = :id"), {"id": "tx1"})).one()
         cursor = (await connection.execute(text("SELECT last_ledger FROM sync_cursor"))).scalar_one()
     await engine.dispose()
 
