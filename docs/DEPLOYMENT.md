@@ -119,9 +119,21 @@ scrape_configs:
       - targets: ["bridle.internal:8000"]
 ```
 
-Worth alerting on: `/ready` failing, a rising rate of
-`bridle_spend_decisions_total{reason="upstream_error"}`, RPC p95 latency
-near `REQUEST_TIMEOUT_SECONDS`, and the relayer account's XLM balance.
+Example alert rules are in [`ops/alerts.yml`](../ops/alerts.yml). Validate them
+with `promtool check rules ops/alerts.yml`, then load them in Prometheus via
+`rule_files`.
+
+| Alert | Metric | Fires when |
+|---|---|---|
+| `BridleHttp5xxErrors` | `bridle_http_requests_total` | A route returns 5xx at a sustained rate for 5m |
+| `BridleHttpLatencyHigh` | `bridle_http_request_duration_seconds` | p95 latency per route is above 5s for 10m |
+| `BridleSpendUpstreamErrors` | `bridle_spend_decisions_total` | Payments are rejected with `reason="upstream_error"` for 5m |
+| `BridleRpcErrors` | `bridle_rpc_errors_total` | An RPC method raises at a sustained rate for 5m |
+| `BridleRpcLatencyHigh` | `bridle_rpc_request_duration_seconds` | p95 latency per RPC method is above 5s for 10m |
+
+Adjust the 5s latency thresholds to your `REQUEST_TIMEOUT_SECONDS` (default
+8 s). Also worth alerting on: `/ready` failing, and the relayer account's XLM
+balance (neither has a metric here yet).
 
 ## Backing up SQLite
 
