@@ -21,15 +21,20 @@ contract is covered in Bridle-Contract.
 cp .env.example .env      # fill in the values above
 python -m app.security new-key   # or: docker run --rm bridle-backend python -m app.security new-key
 docker build -t bridle-backend .
-docker run -d --name bridle --env-file .env -p 8000:8000 -v bridle-data:/data bridle-backend
+docker run -d --name bridle --read-only --tmpfs /tmp --env-file .env -p 8000:8000 -v bridle-data:/data bridle-backend
 curl -s localhost:8000/ready
 ```
 
 The image:
 
 - installs `requirements.lock` with `--require-hashes`;
-- runs as an unprivileged user (uid 10001), never root;
-- keeps the SQLite database at `/data/bridle.db` (mount a volume on `/data`);
+- runs as an unprivileged user (uid/gid 10001), never root;
+- supports a read-only root filesystem (`--read-only` / `read_only: true`);
+  the only writable paths are explicit:
+  - `/data`: persistent volume for the SQLite database (`/data/bridle.db`).
+    Mount a volume or bind mount writable by uid/gid 10001.
+  - `/tmp`: ephemeral tmpfs for SQLite temp files and library scratch
+    space. Mount a writable tmpfs there, e.g. `--tmpfs /tmp`.
 - defaults to `BRIDLE_ENV=production`, so `BRIDLE_AUTH_DISABLED=true` is
   refused at startup;
 - has a `HEALTHCHECK` on `GET /health` (liveness). It deliberately does not
@@ -38,8 +43,9 @@ The image:
 - applies database migrations at startup (`DB_AUTO_MIGRATE=true`).
 
 For local use, `docker compose up --build` does the same with
-`BRIDLE_ENV=development`, publishes the port on 127.0.0.1 only, and keeps
-data in the `bridle-data` volume.
+`BRIDLE_ENV=development`, publishes the port on 127.0.0.1 only, keeps
+data in the `bridle-data` volume, and runs the container with
+`read_only: true`, a `/tmp` tmpfs, and user `10001:10001`.
 
 ## Production settings
 
