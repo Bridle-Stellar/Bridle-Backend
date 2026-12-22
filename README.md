@@ -155,6 +155,10 @@ Or with Docker: `docker compose up --build` (local) or see
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production image, reverse
 proxy settings, Prometheus metrics at `GET /metrics`, and SQLite backups.
 
+A starter Grafana dashboard is at `docs/grafana-dashboard.json`; see
+[docs/GRAFANA_DASHBOARD.md](docs/GRAFANA_DASHBOARD.md) for import steps
+and a panel reference.
+
 The database schema is managed by Alembic migrations (`migrations/`),
 which the app applies at startup. See "Database migrations" below.
 

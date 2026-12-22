@@ -123,6 +123,10 @@ Worth alerting on: `/ready` failing, a rising rate of
 `bridle_spend_decisions_total{reason="upstream_error"}`, RPC p95 latency
 near `REQUEST_TIMEOUT_SECONDS`, and the relayer account's XLM balance.
 
+A starter Grafana dashboard is provided at `docs/grafana-dashboard.json`.
+See [docs/GRAFANA_DASHBOARD.md](GRAFANA_DASHBOARD.md) for import
+instructions, a panel reference, and suggested alert rules.
+
 ## Backing up SQLite
 
 **What the database holds.** It is a log and cache: payment attempts,
