@@ -136,6 +136,15 @@ agent these tools:
 pip install "bridle-sdk[mcp]"
 ```
 
+The MCP tool list and schemas are snapshot-tested for both read-only and
+payments-enabled configurations. To regenerate the snapshot after reviewing
+an intentional tool change:
+
+```bash
+cd sdk
+python tests/mcp_schema_snapshot.py
+```
+
 `bridle-mcp` runs as its own process, so give it its own environment if your
 agent uses CrewAI: crewai 1.15 requires `mcp<2`, and `bridle-mcp` is built
 on `mcp` 2.x, so `bridle-sdk[mcp]` and `bridle-sdk[crewai]` cannot be
