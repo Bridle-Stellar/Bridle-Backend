@@ -1,6 +1,7 @@
 # Bridle Backend
 
 [![CI](https://github.com/Bridle-Stellar/Bridle-Backend/actions/workflows/ci.yml/badge.svg)](https://github.com/Bridle-Stellar/Bridle-Backend/actions/workflows/ci.yml)
+[![Coverage](https://codecov.io/gh/Bridle-Stellar/Bridle-Backend/branch/main/graph/badge.svg)](https://codecov.io/gh/Bridle-Stellar/Bridle-Backend)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Off-chain relayer/middleware for **Bridle**: lets a human set spending
