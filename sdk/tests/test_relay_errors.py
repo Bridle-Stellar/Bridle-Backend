@@ -6,7 +6,7 @@ import pytest
 from stellar_sdk import Keypair
 
 import bridle_sdk.client as client_module
-from bridle_sdk import BridleAuthError, BridleClient, BridleRateLimited, BridleRejected
+from bridle_sdk import BridleAuthError, BridleClient, BridleRateLimited, BridleRejected, BridleUpstreamError
 
 DEST = Keypair.random().public_key
 
@@ -51,3 +51,29 @@ def test_policy_rejection_is_still_bridle_rejected(monkeypatch):
     with pytest.raises(BridleRejected) as info:
         sdk.pay(DEST, "10")
     assert info.value.reason == "daily_cap_exceeded"
+
+
+def test_payment_does_not_retry_after_502(monkeypatch):
+    def fail_submit(request):
+        if request.url.path == "/relay/prepare":
+            return httpx.Response(200, json={})
+        return httpx.Response(502)
+
+    sdk, seen = _client_with(monkeypatch, fail_submit, api_key="k")
+    monkeypatch.setattr(sdk, "_sign", lambda *args: {})
+    with pytest.raises(BridleUpstreamError):
+        sdk.pay(DEST, "10")
+    assert [request.url.path for request in seen] == ["/relay/prepare", "/relay/submit"]
+
+
+def test_payment_does_not_retry_after_timeout(monkeypatch):
+    def timeout(request):
+        if request.url.path == "/relay/prepare":
+            return httpx.Response(200, json={})
+        raise httpx.ReadTimeout("read timed out", request=request)
+
+    sdk, seen = _client_with(monkeypatch, timeout, api_key="k")
+    monkeypatch.setattr(sdk, "_sign", lambda *args: {})
+    with pytest.raises(httpx.ReadTimeout):
+        sdk.pay(DEST, "10")
+    assert [request.url.path for request in seen] == ["/relay/prepare", "/relay/submit"]

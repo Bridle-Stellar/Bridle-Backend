@@ -167,7 +167,17 @@ class BridleTools:
     async def _relay_get(self, path: str, params: dict[str, Any] | None = None) -> dict:
         try:
             async with self._http() as http:
-                response = await http.get(path, params=params)
+                for attempt in range(2):
+                    try:
+                        response = await http.get(path, params=params)
+                    except httpx.TimeoutException:
+                        if attempt == 1:
+                            raise
+                        continue
+                    if response.status_code != 502 or attempt == 1:
+                        break
+        except httpx.TimeoutException as exc:
+            raise BridleToolError(f"Could not reach the Bridle relay: {type(exc).__name__}.") from exc
         except httpx.HTTPError as exc:
             raise BridleToolError(f"Could not reach the Bridle relay: {type(exc).__name__}.") from exc
         if response.status_code != 200:

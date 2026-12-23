@@ -65,6 +65,14 @@ Point your existing payment call at `BridleClient.pay()` instead of
 calling the destination directly, and handle `BridleRejected` the way
 you'd handle any other payment decline.
 
+### Retry behavior
+
+The read-only agent tools (`get_policy`, `get_spend_summary`, and
+`list_transactions`) retry once on an HTTP 502 response or an HTTP timeout.
+They do not retry other failures. Payment operations, including `pay()` and
+x402 fetches, are never automatically retried: after a timeout, a payment's
+outcome may be unknown, and retrying could send it twice.
+
 ## Paying x402 APIs
 
 `client.fetch(url)` (or `await client.fetch_async(url)`) calls an API. If
