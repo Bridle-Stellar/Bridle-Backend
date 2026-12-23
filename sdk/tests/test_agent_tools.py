@@ -77,6 +77,15 @@ async def test_read_retries_once_after_timeout():
     assert len(requests) == 2
 
 
+async def test_read_tool_reports_malformed_json_as_tool_error():
+    def handle(request):
+        return httpx.Response(200, content=b"<html>proxy error</html>", headers={"Content-Type": "text/html"})
+
+    tools = BridleTools(RELAY, http_factory=lambda: httpx.AsyncClient(base_url=RELAY, transport=httpx.MockTransport(handle)))
+    with pytest.raises(BridleToolError, match=r"invalid JSON from /transactions/summary \(HTTP 200"):
+        await tools.get_spend_summary()
+
+
 async def test_rejection_says_nothing_was_paid():
     fake = FakeBridle(error=BridleRejected("kill_switch_active", "paused by owner", "t"))
     with pytest.raises(BridleToolError, match=r"kill_switch_active.*Nothing was paid"):

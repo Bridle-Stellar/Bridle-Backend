@@ -53,6 +53,34 @@ def test_policy_rejection_is_still_bridle_rejected(monkeypatch):
     assert info.value.reason == "daily_cap_exceeded"
 
 
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        (b"<html><title>Proxy Error</title></html>", "text/html"),
+        (b"", "application/json"),
+        (b'{"detail":', "application/json"),
+    ],
+)
+def test_malformed_prepare_response_raises_clear_upstream_error(monkeypatch, body, content_type):
+    sdk, _ = _client_with(
+        monkeypatch,
+        lambda r: httpx.Response(200, content=body, headers={"Content-Type": content_type}),
+        api_key="k",
+    )
+    with pytest.raises(BridleUpstreamError, match=r"invalid JSON from /relay/prepare \(HTTP 200"):
+        sdk.pay(DEST, "10")
+
+
+def test_html_rejection_body_raises_clear_upstream_error(monkeypatch):
+    sdk, _ = _client_with(
+        monkeypatch,
+        lambda r: httpx.Response(403, content=b"<html>proxy error</html>", headers={"Content-Type": "text/html"}),
+        api_key="k",
+    )
+    with pytest.raises(BridleUpstreamError, match=r"invalid JSON from /relay/prepare \(HTTP 403, Content-Type: text/html\)"):
+        sdk.pay(DEST, "10")
+
+
 def test_payment_does_not_retry_after_502(monkeypatch):
     def fail_submit(request):
         if request.url.path == "/relay/prepare":

@@ -73,6 +73,11 @@ They do not retry other failures. Payment operations, including `pay()` and
 x402 fetches, are never automatically retried: after a timeout, a payment's
 outcome may be unknown, and retrying could send it twice.
 
+If the relay returns HTML, an empty body, or incomplete JSON where a JSON
+response is expected, client calls raise `BridleUpstreamError` with the
+endpoint and response status. Agent tools report the same problem as
+`BridleToolError`; callers do not receive a bare JSON decoding exception.
+
 ## Paying x402 APIs
 
 `client.fetch(url)` (or `await client.fetch_async(url)`) calls an API. If

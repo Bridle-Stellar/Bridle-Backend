@@ -19,7 +19,7 @@ from typing import Any, TypeVar
 
 import httpx
 
-from bridle_sdk.client import API_KEY_HEADER, BridleClient
+from bridle_sdk.client import API_KEY_HEADER, BridleClient, _response_json
 from bridle_sdk.exceptions import BridleRejected, BridleUpstreamError, BridleVerificationError
 from bridle_sdk.x402 import X402Error, X402PaymentFailed
 
@@ -182,7 +182,10 @@ class BridleTools:
             raise BridleToolError(f"Could not reach the Bridle relay: {type(exc).__name__}.") from exc
         if response.status_code != 200:
             raise BridleToolError(f"Bridle relay answered {response.status_code} for {path}: {response.text[:300]}")
-        return response.json()
+        try:
+            return _response_json(response, path)
+        except BridleUpstreamError as exc:
+            raise BridleToolError(str(exc)) from exc
 
 
 def run_sync(coro: Coroutine[Any, Any, T]) -> T:
