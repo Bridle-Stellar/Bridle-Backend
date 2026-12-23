@@ -78,6 +78,25 @@ async def prepare_payment(
     amount = _parse_amount(payload.amount)
     token_contract_id = resolve_token_contract_id(payload.token, settings.network_passphrase)
 
+    # --- Prevent client from tricking the relay into calling another contract ---
+    # If a non-"native" token resolves to the Bridle contract ID, reject before
+    # any RPC calls (cache.get(), client.prepare_*()) so the relay never forwards
+    # a transfer to the wrong contract.
+    if payload.token != "native" and token_contract_id == settings.bridle_contract_id:
+        reason = RejectionReason.UPSTREAM_ERROR
+        record_spend_decision(PaymentStatus.REJECTED.value, reason.value)
+        tx = await _log(
+            db,
+            payload.agent_public_key,
+            payload.destination,
+            payload.token,
+            amount,
+            PaymentStatus.REJECTED,
+            reason,
+            "Payment rejected: token contract ID matches bridle contract ID, which would trick the relay into calling another contract.",
+        )
+        raise _rejection(tx.id, reason, "Token contract ID matches bridle contract ID", payload.destination, payload.amount, payload.token)
+
     policy = await cache.get()
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
