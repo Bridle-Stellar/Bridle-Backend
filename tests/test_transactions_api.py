@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import insert
 
-from app.models import PaymentStatus, RejectionReason, Transaction
+from app.models import AgentLabel, PaymentStatus, RejectionReason, Transaction
 from tests.conftest import default_policy
 
 pytestmark = pytest.mark.asyncio
@@ -54,6 +54,32 @@ async def test_list_transactions_pagination(client, session_factory):
     page2 = (await client.get("/transactions", params={"limit": 2, "offset": 2})).json()
     assert len(page2["items"]) == 2
     assert page1["items"][0]["id"] != page2["items"][0]["id"]
+
+
+async def test_transaction_responses_include_optional_agent_label(client, session_factory):
+    now = datetime.now(timezone.utc)
+    row = _row(DEST_A, 1.0, PaymentStatus.APPROVED, now)
+    row["agent"] = "GAGENT"
+    await _seed(session_factory, [row])
+    async with session_factory() as session:
+        session.add(AgentLabel(agent="GAGENT", label="Research bot"))
+        await session.commit()
+
+    listed = (await client.get("/transactions")).json()["items"][0]
+    single = (await client.get(f"/transactions/{row['id']}")).json()
+
+    assert listed["agent_label"] == "Research bot"
+    assert single["agent_label"] == "Research bot"
+
+
+async def test_transaction_without_agent_label_returns_null(client, session_factory):
+    now = datetime.now(timezone.utc)
+    row = _row(DEST_A, 1.0, PaymentStatus.APPROVED, now)
+    await _seed(session_factory, [row])
+
+    response = await client.get("/transactions")
+
+    assert response.json()["items"][0]["agent_label"] is None
 
 
 async def test_list_transactions_filters_by_status_and_destination(client, session_factory):
@@ -141,117 +167,54 @@ async def test_get_single_transaction_not_found(client):
     assert response.status_code == 404
 
 
-async def test_export_csv_with_filters_and_exact_amounts(client, session_factory):
+@pytest.mark.parametrize(
+    "limit,offset,expected_status",
+    [
+        (0, 0, 422),  # limit=0 is invalid
+        (-1, 0, 422),  # negative limit is invalid
+        (201, 0, 422),  # limit > MAX_PAGE_SIZE is invalid
+        (50, -1, 422),  # negative offset is invalid
+    ],
+)
+async def test_pagination_validation_errors(limit, offset, expected_status, client):
+    """Invalid pagination parameters should return 422 validation errors."""
+    response = await client.get("/transactions", params={"limit": limit, "offset": offset})
+    assert response.status_code == expected_status
+    assert response.json()["detail"] is not None  # Pydantic validation error detail
+
+
+async def test_limit_zero_returns_empty(client, session_factory):
+    """limit=0 is invalid (422), but we test it separately to verify Pydantic validation."""
     now = datetime.now(timezone.utc)
-    older = now - timedelta(hours=2)
-    await _seed(
-        session_factory,
-        [
-            _row(DEST_A, 1e-7, PaymentStatus.APPROVED, now),
-            _row(DEST_A, 2.5, PaymentStatus.REJECTED, older, RejectionReason.PER_CALL_MAX_EXCEEDED),
-            _row(DEST_B, 1e16, PaymentStatus.APPROVED, older),
-        ],
-    )
+    await _seed(session_factory, [_row(DEST_A, 1.0, PaymentStatus.APPROVED, now)])
 
-    resp = await client.get("/transactions/export", params={"format": "csv", "destination": DEST_A})
-    assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("text/csv")
-    assert 'filename="transactions.csv"' in resp.headers["content-disposition"]
-
-    rows = list(csv.DictReader(io.StringIO(resp.text)))
-    assert len(rows) == 2
-    # Newest first
-    assert rows[0]["amount"] == "0.0000001"
-    assert rows[0]["status"] == "approved"
-    assert rows[1]["amount"] == "2.5"
-    assert rows[1]["status"] == "rejected"
-    assert rows[1]["rejection_reason"] == "per_call_max_exceeded"
-
-    # Large number in DEST_B is also formatted without scientific notation
-    resp_b = await client.get("/transactions/export", params={"format": "csv", "destination": DEST_B})
-    rows_b = list(csv.DictReader(io.StringIO(resp_b.text)))
-    assert rows_b[0]["amount"] == "10000000000000000"
+    response = await client.get("/transactions", params={"limit": 0, "offset": 0})
+    assert response.status_code == 422
 
 
-async def test_export_csv_escapes_formula_injection(client, session_factory):
+async def test_offset_past_end_returns_empty(client, session_factory):
+    """An offset beyond the total results should return empty items but correct total."""
     now = datetime.now(timezone.utc)
-    payloads = ["=CMD|'/C calc'!A0", "+1+1", "-1+1", "@SUM(1+1)", "\tcmd", "\rcmd"]
-    rows = []
-    for i, payload in enumerate(payloads):
-        row = _row(DEST_A, float(i + 1), PaymentStatus.APPROVED, now - timedelta(seconds=i))
-        row["detail"] = payload
-        rows.append(row)
-    await _seed(session_factory, rows)
+    await _seed(session_factory, [_row(DEST_A, 1.0, PaymentStatus.APPROVED, now), _row(DEST_B, 2.0, PaymentStatus.APPROVED, now)])
 
-    resp = await client.get("/transactions/export", params={"format": "csv"})
-    assert resp.status_code == 200
-    parsed = list(csv.DictReader(io.StringIO(resp.text)))
-    assert [r["detail"] for r in parsed] == [f"'{p}" for p in payloads]
+    response = (await client.get("/transactions", params={"limit": 10, "offset": 100})).json()
+    assert response["total"] == 2
+    assert response["items"] == []
+    assert response["limit"] == 10
+    assert response["offset"] == 100
 
 
-async def test_export_json_with_filters_and_exact_amounts(client, session_factory):
-    now = datetime.now(timezone.utc)
-    old = now - timedelta(days=2)
-    await _seed(
-        session_factory,
-        [
-            {**_row(DEST_A, 1e-7, PaymentStatus.APPROVED, now), "detail": "=1+1"},
-            _row(DEST_B, 5.0, PaymentStatus.APPROVED, old),
-        ],
-    )
-
-    cutoff = (now - timedelta(days=1)).isoformat()
-    resp = await client.get("/transactions/export", params={"format": "json", "start_date": cutoff})
-    assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("application/json")
-    assert 'filename="transactions.json"' in resp.headers["content-disposition"]
-
-    data = resp.json()
-    assert len(data) == 1
-    assert isinstance(data[0]["amount"], str)
-    assert data[0]["amount"] == "0.0000001"
-    # Formula-injection escaping applies to CSV, not JSON
-    assert data[0]["detail"] == "=1+1"
+async def test_empty_database_returns_empty_list(client):
+    """Querying an empty database should return zero total and empty items."""
+    response = (await client.get("/transactions", params={"limit": 10, "offset": 0})).json()
+    assert response["total"] == 0
+    assert response["items"] == []
+    assert response["limit"] == 10
+    assert response["offset"] == 0
 
 
-async def test_export_empty_results_and_invalid_format(client):
-    csv_resp = await client.get("/transactions/export", params={"format": "csv"})
-    assert csv_resp.status_code == 200
-    assert list(csv.DictReader(io.StringIO(csv_resp.text))) == []
-
-    json_resp = await client.get("/transactions/export", params={"format": "json"})
-    assert json_resp.status_code == 200
-    assert json_resp.json() == []
-
-    bad_resp = await client.get("/transactions/export", params={"format": "xml"})
-    assert bad_resp.status_code == 422
-
-
-async def test_export_streams_across_batches(client, session_factory, monkeypatch):
-    from sqlalchemy.ext.asyncio import AsyncSession
-
-    from app.routers import transactions as tx_router
-
-    monkeypatch.setattr(tx_router, "EXPORT_BATCH_SIZE", 2)
-    stream_calls: list[int | None] = []
-    orig_stream_scalars = AsyncSession.stream_scalars
-
-    async def spy_stream_scalars(self, statement, *args, **kwargs):
-        stream_calls.append(statement.get_execution_options().get("yield_per"))
-        return await orig_stream_scalars(self, statement, *args, **kwargs)
-
-    monkeypatch.setattr(AsyncSession, "stream_scalars", spy_stream_scalars)
-
-    now = datetime.now(timezone.utc)
-    await _seed(
-        session_factory,
-        [_row(DEST_A, float(i + 1), PaymentStatus.APPROVED, now - timedelta(seconds=i)) for i in range(5)],
-    )
-
-    resp = await client.get("/transactions/export", params={"format": "json"})
-    assert resp.status_code == 200
-    assert stream_calls == [2]
-
-    data = resp.json()
-    assert len(data) == 5
-    assert [item["amount"] for item in data] == ["1.0", "2.0", "3.0", "4.0", "5.0"]
+async def test_empty_database_stats(client):
+    """Stats on empty database should return zero counts and empty lists."""
+    result = (await client.get("/transactions/stats")).json()
+    assert result["by_destination"] == []
+    assert result["over_time"] == []

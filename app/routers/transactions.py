@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.deps import get_policy_cache
-from app.models import PaymentStatus, Transaction
+from app.models import AgentLabel, PaymentStatus, Transaction
 from app.schemas import (
     DestinationSpend,
     SpendSummary,
@@ -80,9 +80,10 @@ async def list_transactions(
 
     stmt = select(Transaction).where(*filters).order_by(Transaction.created_at.desc()).limit(limit).offset(offset)
     rows = (await db.execute(stmt)).scalars().all()
+    labels = await _labels_for_transactions(db, rows)
 
     return TransactionPage(
-        items=[TransactionOut.model_validate(r) for r in rows],
+        items=[_transaction_out(row, labels.get(row.agent)) for row in rows],
         total=total,
         limit=limit,
         offset=offset,
@@ -202,10 +203,23 @@ async def get_transaction(transaction_id: str, db: AsyncSession = Depends(get_db
     tx = await db.get(Transaction, transaction_id)
     if tx is None:
         raise HTTPException(status_code=404, detail="Transaction not found")
-    return TransactionOut.model_validate(tx)
+    label = await db.get(AgentLabel, tx.agent) if tx.agent is not None else None
+    return _transaction_out(tx, label.label if label is not None else None)
 
 
 # -- helpers -------------------------------------------------------------------
+
+
+async def _labels_for_transactions(db: AsyncSession, rows: Sequence[Transaction]) -> dict[str, str]:
+    agents = {row.agent for row in rows if row.agent is not None}
+    if not agents:
+        return {}
+    result = await db.execute(select(AgentLabel).where(AgentLabel.agent.in_(agents)))
+    return {label.agent: label.label for label in result.scalars()}
+
+
+def _transaction_out(tx: Transaction, agent_label: str | None) -> TransactionOut:
+    return TransactionOut.model_validate(tx).model_copy(update={"agent_label": agent_label})
 
 
 def _build_filters(status, destination, start_date, end_date) -> list:

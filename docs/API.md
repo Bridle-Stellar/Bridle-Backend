@@ -4,8 +4,12 @@ Human-written reference for all routes in `app/routers/`. For error codes, rejec
 
 ## Authentication
 
-- **Public (no API key):** `GET /health`, `GET /ready`
+- **Public (no API key):** `GET /health`, `GET /ready`, `GET /version`
 - **Protected:** All other routes require an API key via `X-API-Key: <key>` or `Authorization: Bearer <key>` (when API key auth is enabled).
+
+## Response headers
+
+All responses carry `X-Content-Type-Options: nosniff`, and all except the API docs carry `Cache-Control: no-store`. See the README's "Security headers".
 
 ---
 
@@ -21,6 +25,20 @@ curl -s http://localhost:8000/health
 { "status": "ok" }
 ```
 
+### `GET /version`
+Build and runtime version info. Does not require a database. Auth: **None**.
+
+```bash
+curl -s http://localhost:8000/version
+```
+```json
+{
+  "version": "0.2.0",
+  "commit_sha": "abc1234",
+  "python_version": "3.12.7"
+}
+```
+
 ### `GET /ready`
 Readiness probe checking `database`, `rpc` (including network passphrase match), and `contract`. Auth: **None**. Returns `200` when ready, `503` otherwise.
 
@@ -33,7 +51,7 @@ curl -s http://localhost:8000/ready
   "checks": {
     "database": { "ok": true },
     "rpc": { "ok": true, "network_passphrase": "Test SDF Network ; September 2015" },
-    "contract": { "ok": true, "contract_id": "C...", "version_check": "unavailable" }
+    "contract": { "ok": true, "contract_id": "C...", "version": "0.2.0", "supported_interface": "bridle-policy-v1", "version_check": "ok" }
   }
 }
 ```
@@ -70,6 +88,23 @@ curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/policy?fresh=false"
   "remaining_today": 10000000,
   "period_start": "2026-12-19T00:00:00Z",
   "fetched_at": "2026-12-19T12:00:00Z"
+}
+```
+
+### `POST /policy/preview`
+Simulates the contract's read-only `preview_spend` without writing anything on-chain or in the database. Auth: **API Key**. Returns `502` if the chain simulation fails.
+
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"agent_public_key":"G...","destination":"G...","amount":"1000000","token":"native"}' \
+  http://localhost:8000/policy/preview
+```
+```json
+{
+  "outcome": "rejected",
+  "reason": "ExceedsPerCallMax",
+  "spent_today": null,
+  "remaining_today": null
 }
 ```
 
@@ -182,7 +217,7 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
 Errors: `400` (invalid amount or non-contract `asset`), `403` (rejected by pre-check), `502` (Soroban RPC prepare failure).
 
 ### `POST /relay/x402/authorize`
-Submits the signed `check_and_record_spend` entry. Does **not** submit the x402 transfer (the API's facilitator settles it). Auth: **API Key**.
+Submits the signed `check_and_record_spend` entry. Does **not** submit the x402 transfer (the API's facilitator settles it). Accepts an optional `settlement_tx_hash` (64 hex characters) if already known. Auth: **API Key**.
 
 ```bash
 curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
@@ -194,18 +229,29 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   "status": "approved",
   "transaction_id": "abc123...",
   "contract_tx_hash": "cafebabe...",
+  "settlement_tx_hash": null,
   "spent_today": 1000000,
   "remaining_today": 9000000
 }
 ```
-Errors: `400`, `403` (see [`docs/ERRORS.md`](ERRORS.md)).
+Errors: `400` (including malformed `settlement_tx_hash`), `403` (see [`docs/ERRORS.md`](ERRORS.md)).
+
+### `POST /relay/x402/settlement`
+Reports the x402 settlement transaction hash back to Bridle after the facilitator settles. Only approved transactions are accepted. `settlement_tx_hash` must be a 64-character hexadecimal Stellar transaction hash; repeats with the same hash are idempotent, a different hash returns `409`. Auth: **API Key**. Returns the updated transaction row (same shape as `GET /transactions/{id}`), including `settlement_tx_hash`.
+
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"transaction_id":"abc123...","settlement_tx_hash":"cafebabe..."}' \
+  http://localhost:8000/relay/x402/settlement
+```
+Errors: `400` (malformed hash or rejected transaction), `404` (unknown transaction), `409` (a different settlement hash is already recorded).
 
 ---
 
 ## Transactions (`app/routers/transactions.py`)
 
 ### `GET /transactions`
-Paginated transaction log (newest first). Query params: `status` (`approved` | `rejected`), `destination`, `start_date`, `end_date` (ISO 8601), `limit` (1–200, default 50), `offset` (default 0). Auth: **API Key**.
+Paginated transaction log (newest first), including `agent_label` when a server-side label exists for the transaction's agent. Query params: `status` (`approved` | `rejected`), `destination`, `start_date`, `end_date` (ISO 8601), `limit` (1–200, default 50), `offset` (default 0). Auth: **API Key**.
 
 ```bash
 curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions?limit=10&offset=0"
@@ -234,8 +280,23 @@ curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions/stats?bucke
 ```
 
 ### `GET /transactions/{transaction_id}`
-Fetch a single transaction by ID. Auth: **API Key**. Returns `404` if not found.
+Fetch a single transaction by ID, including `agent_label` when set. Auth: **API Key**. Returns `404` if not found.
 
 ```bash
 curl -s -H "X-API-Key: $API_KEY" http://localhost:8000/transactions/abc123
+```
+
+## Agent labels (`app/routers/agents.py`)
+
+Labels are stored by agent address and appear as the nullable `agent_label` field in transaction responses. Labels are trimmed, control/format characters are removed, and the sanitized value must contain 1–64 characters. Auth: **API Key**.
+
+| Method & Path | Body | Description |
+| --- | --- | --- |
+| `PUT /agents/{agent}/label` | `{"label":"Research bot"}` | Create or replace the agent's label. |
+| `DELETE /agents/{agent}/label` | — | Remove the label; returns `404` if no label exists. |
+
+```bash
+curl -s -X PUT -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"label":"Research bot"}' \
+  http://localhost:8000/agents/G.../label
 ```
