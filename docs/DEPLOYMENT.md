@@ -62,6 +62,16 @@ The backend SBOM is generated from `requirements.lock`, the exact
 hash-pinned dependency set installed by the Dockerfile. The SDK SBOM is
 generated after installing the SDK into an isolated Python environment.
 
+## Run on Kubernetes
+
+Example Kubernetes manifests (Deployment, Service, ConfigMap, Secret) with
+health and readiness probes correctly wired to `/health` and `/ready` are
+provided in `k8s/example-deployment.yaml` and `k8s/example-service.yaml`.
+
+**These examples are not production-hardened** and are meant for development
+and testing only. See `k8s/README.md` for details on customization, scaling,
+persistent data, monitoring, and production hardening.
+
 ## Production settings
 
 For the full list of environment variables with types, defaults, and examples,
