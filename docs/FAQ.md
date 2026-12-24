@@ -8,7 +8,7 @@ No. Policy changes (`POST /policy/*`) return **unsigned** transaction envelopes 
 ### What happens if the Soroban RPC goes down?
 - `GET /ready` returns `503 Service Unavailable` with `checks.rpc.ok = false`.
 - `GET /policy` returns `502 Bad Gateway` — it never falls back to a default policy (since a defaulted kill switch would read as off).
-- `POST /relay/submit` logs and returns `403 Forbidden` with `rejection.reason = "upstream_error"` if `check_and_record_spend` cannot be reached.
+- `POST /relay/submit` returns a structured `502` (`detail.error = "relay_simulation_failed"`) or `504` (`detail.error = "relay_rpc_timeout"`) with retry guidance and writes no transaction row if `check_and_record_spend` fails or times out. `/relay/x402/authorize` still returns `403` with `rejection.reason = "upstream_error"`.
 
 ### Why did `POST /relay/submit` return `502` after on-chain authorization?
 `check_and_record_spend` succeeded and recorded the spend on-chain, but submitting the SEP-41 `transfer` failed. The transaction is logged in `/transactions` with `status=approved` and details of the delivery failure so an operator can follow up.

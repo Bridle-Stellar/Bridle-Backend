@@ -7,9 +7,14 @@ app/routers/relay.py is exercised end to end — only the network
 submission itself is faked.
 """
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
+from sqlalchemy import select
 from stellar_sdk import Asset, Keypair
 
+from app.models import IdempotencyRecord
+from app.routers.relay import cleanup_expired_idempotency_keys
 from tests.conftest import ALLOWLISTED_DESTINATION, OTHER_DESTINATION, TEST_NETWORK_PASSPHRASE, default_policy, sign_entry
 from tests.fixtures import testnet_interface as real
 
@@ -21,14 +26,15 @@ NATIVE_CONTRACT_ID = Asset.native().contract_id(TEST_NETWORK_PASSPHRASE)
 pytestmark = pytest.mark.asyncio
 
 
-async def _prepare(client, destination=DEST, amount="1000000", token="native"):
+async def _prepare(client, destination=DEST, amount="1000000", token="native", headers=None):
     return await client.post(
         "/relay/prepare",
         json={"agent_public_key": AGENT.public_key, "destination": destination, "amount": amount, "token": token},
+        headers=headers,
     )
 
 
-async def _submit(client, prepared: dict, agent_public_key=None, destination=DEST, amount="1000000", token="native"):
+async def _submit(client, prepared: dict, agent_public_key=None, destination=DEST, amount="1000000", token="native", headers=None):
     return await client.post(
         "/relay/submit",
         json={
@@ -39,6 +45,7 @@ async def _submit(client, prepared: dict, agent_public_key=None, destination=DES
             "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT),
             "transfer_auth_entry_xdr": sign_entry(prepared["transfer_auth_entry_xdr"], AGENT),
         },
+        headers=headers,
     )
 
 
@@ -154,3 +161,79 @@ async def test_every_attempt_is_logged_regardless_of_outcome(client, fake_client
 async def test_non_integer_amount_is_a_400(client):
     response = await _prepare(client, amount="not-a-number")
     assert response.status_code == 400
+
+
+# -- failure paths: simulation errors and RPC timeouts write no row -------------------
+
+
+async def _rows(session_factory) -> list[Transaction]:
+    from sqlalchemy import select
+
+    async with session_factory() as session:
+        return list((await session.execute(select(Transaction))).scalars())
+
+
+async def test_prepare_simulation_failure_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    fake_client.prepare_error = SorobanCallError("check_and_record_spend simulation failed: HostError")
+
+    response = await _prepare(client)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_simulation_failed"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+
+
+async def test_prepare_rpc_timeout_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    fake_client.prepare_delay = 0.5
+    app.dependency_overrides[get_app_settings] = lambda: make_settings(request_timeout_seconds=0.05)
+
+    response = await _prepare(client)
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_rpc_timeout"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+
+
+async def test_submit_simulation_failure_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    prepared = (await _prepare(client)).json()
+    fake_client.submit_error = SorobanCallError("check_and_record_spend simulation failed: HostError")
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_simulation_failed"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+
+
+async def test_submit_rpc_timeout_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    prepared = (await _prepare(client)).json()
+    fake_client.submit_delay = 0.5
+    app.dependency_overrides[get_app_settings] = lambda: make_settings(request_timeout_seconds=0.05)
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_rpc_timeout"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+    assert fake_client.transfer_calls == []
+
+
+async def test_simulation_failure_and_timeout_use_distinct_error_codes(client, fake_client):
+    prepared = (await _prepare(client)).json()
+    fake_client.submit_error = SorobanCallError("check_and_record_spend simulation failed: HostError")
+    simulation = await _submit(client, prepared)
+
+    fake_client.submit_error = None
+    fake_client.submit_delay = 0.5
+    app.dependency_overrides[get_app_settings] = lambda: make_settings(request_timeout_seconds=0.05)
+    timeout = await _submit(client, prepared)
+
+    assert simulation.json()["detail"]["error"] != timeout.json()["detail"]["error"]
