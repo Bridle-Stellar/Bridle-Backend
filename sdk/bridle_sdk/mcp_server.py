@@ -24,6 +24,7 @@ security boundary.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -140,6 +141,19 @@ def build_server(
         limit: Annotated[int, Field(ge=1, le=MAX_PAGE)] = 20,
     ) -> dict:
         return await _call(tools.list_transactions(status, limit))
+
+    @server.resource(
+        "bridle://status",
+        name="status",
+        title="Current Bridle spending status",
+        description="Current on-chain spending policy, kill switch state, and today's remaining budget.",
+        mime_type="application/json",
+    )
+    async def status_resource() -> str:
+        try:
+            return json.dumps(await tools.get_policy())
+        except BridleToolError as exc:
+            raise ResourceError(str(exc)) from exc
 
     if not tools.payments_enabled:
         return server

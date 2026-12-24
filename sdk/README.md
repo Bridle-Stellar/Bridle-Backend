@@ -178,6 +178,8 @@ agent these tools:
 | `pay` | `BridleClient.pay_async()` | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
 | `fetch_paid_url` | `BridleClient.fetch_async()` (GET, pays x402 up to a required `max_amount`) | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
 
+It also exposes the read-only MCP resource `bridle://status` (`application/json`), which returns the current on-chain policy and remaining daily budget.
+
 ```bash
 pip install "bridle-sdk[mcp]"
 ```
