@@ -11,7 +11,7 @@ import enum
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Enum, Float, Index, String, Text
+from sqlalchemy import DateTime, Enum, Float, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -53,6 +53,9 @@ class Transaction(Base):
     and the sync worker (backfilling spends that happened on-chain without
     going through this backend, e.g. manual contract calls during testing).
     `source` distinguishes the two so the log stays honest about provenance.
+
+    The /relay endpoint uses idempotency keys to prevent duplicate records
+    when the same payment request arrives concurrently.
     """
 
     __tablename__ = "transactions"
@@ -79,9 +82,10 @@ class Transaction(Base):
     # Hash of the on-chain check_and_record_spend invocation, when one was made.
     contract_tx_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
-    # Hash of the x402 settlement transaction, reported by the client after the
-    # facilitator settles the transfer (approved x402 payments only).
-    settlement_tx_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Idempotency key provided by the client to prevent duplicate records
+    # for the same payment attempt. Unique constraint prevents concurrent
+    # identical requests from creating multiple rows.
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True, unique=True)
 
     source: Mapped[str] = mapped_column(String(16), default="relay")  # "relay" | "sync"
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
@@ -89,6 +93,7 @@ class Transaction(Base):
     __table_args__ = (
         Index("ix_transactions_status_created_at", "status", "created_at"),
         Index("ix_transactions_destination_created_at", "destination", "created_at"),
+        UniqueConstraint("contract_tx_hash", name="uq_transactions_contract_tx_hash"),
     )
 
 
@@ -103,11 +108,14 @@ class ContractEvent(Base):
     __tablename__ = "contract_events"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    tx_hash: Mapped[str] = mapped_column(String(64))
     ledger: Mapped[int] = mapped_column(index=True)
     event_type: Mapped[str] = mapped_column(String(64), index=True)
     topic: Mapped[str] = mapped_column(String(256))
     data: Mapped[str] = mapped_column(Text)  # JSON-encoded event payload
     ingested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (UniqueConstraint("tx_hash", "ledger", "event_type", "topic", name="uq_contract_events_source"),)
 
 
 class SyncCursor(Base):

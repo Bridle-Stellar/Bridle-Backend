@@ -41,6 +41,15 @@ class RelayPrepareRequest(BaseModel):
     amount: str = Field(description="Amount to pay, as a decimal string in the token's smallest unit.")
     token: str = Field(description="Asset identifier: 'native' for XLM, or a Soroban SEP-41 token contract ID.")
     resource: str | None = Field(default=None, description="Optional identifier of what's being paid for, for logging.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description=(
+            "Optional unique identifier for this payment attempt. "
+            "Using the same idempotency key for multiple requests with the same parameters "
+            "will return the same transaction ID without double-recording the payment. "
+            "This enables idempotent payment requests to prevent duplicates from concurrent requests."
+        ),
+    )
 
 
 class RejectionDetail(BaseModel):
@@ -73,6 +82,10 @@ class RelaySubmitRequest(BaseModel):
     resource: str | None = None
     spend_auth_entry_xdr: str = Field(description="The signed version of the entry returned by /relay/prepare.")
     transfer_auth_entry_xdr: str = Field(description="The signed version of the entry returned by /relay/prepare.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description="Optional unique identifier matching the /relay/prepare request. Used for idempotent requests.",
+    )
 
 
 class RelayPaymentResponse(BaseModel):
@@ -110,6 +123,15 @@ class X402PrepareRequest(BaseModel):
         default=60, ge=1, le=3600, description="`maxTimeoutSeconds` from the requirement; bounds the payment entry's lifetime."
     )
     resource: str | None = Field(default=None, description="The URL being paid for, for the log.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description=(
+            "Optional unique identifier for this payment attempt. "
+            "Using the same idempotency key for multiple requests with the same parameters "
+            "will return the same transaction ID without double-recording the payment. "
+            "This enables idempotent payment requests to prevent duplicates from concurrent requests."
+        ),
+    )
 
 
 class X402Prepared(BaseModel):
@@ -130,9 +152,9 @@ class X402AuthorizeRequest(BaseModel):
     asset: str
     resource: str | None = None
     spend_auth_entry_xdr: str = Field(description="The signed check_and_record_spend entry from /relay/x402/prepare.")
-    settlement_tx_hash: str | None = Field(
+    idempotency_key: str | None = Field(
         default=None,
-        description="Optional Stellar tx hash (64 hex characters) of the x402 settlement, if already known. Can also be reported later via POST /relay/x402/settlement.",
+        description="Optional unique identifier matching the /relay/x402/prepare request. Used for idempotent requests.",
     )
 
 
@@ -173,7 +195,7 @@ class TransactionOut(BaseModel):
     detail: str | None
     payment_tx_hash: str | None
     contract_tx_hash: str | None
-    settlement_tx_hash: str | None
+    idempotency_key: str | None
     source: Literal["relay", "sync"]
     created_at: datetime
 
@@ -260,6 +282,45 @@ class PolicyUnavailableResponse(BaseModel):
     detail: PolicyUnavailableDetail
 
 
+class PreviewSpendRequest(BaseModel):
+    agent_public_key: str = Field(description="Stellar address (G...) of the agent whose spend is being simulated.")
+    destination: str = Field(description="Destination Stellar address (G... or C...) to check.")
+    amount: str = Field(description="Amount to simulate, as a decimal string in the token's smallest unit.")
+    token: str = Field(default="native", description="Asset identifier: 'native' for XLM, or a Soroban SEP-41 token contract ID.")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "agent_public_key": "GAGENTEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXA",
+                "destination": "GDESTEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXAMP",
+                "amount": "1000000",
+                "token": "native",
+            }
+        }
+    }
+
+
+class PreviewSpendResponse(BaseModel):
+    outcome: Literal["approved", "rejected"] = Field(description="Whether the contract would approve or reject this spend.")
+    reason: str | None = Field(
+        default=None,
+        description="Contract RejectReason variant name when outcome is 'rejected' (e.g. 'ExceedsPerCallMax').",
+    )
+    spent_today: int | None = Field(default=None, description="Projected spent_today if approved.")
+    remaining_today: int | None = Field(default=None, description="Projected remaining_today if approved.")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "outcome": "rejected",
+                "reason": "ExceedsPerCallMax",
+                "spent_today": None,
+                "remaining_today": None,
+            }
+        }
+    }
+
+
 # ---------------------------------------------------------------------------
 # Policy write proxy
 # ---------------------------------------------------------------------------
@@ -337,3 +398,12 @@ class ReadinessCheck(BaseModel):
 class ReadinessResponse(BaseModel):
     status: Literal["ready", "not_ready"]
     checks: dict[str, ReadinessCheck] = Field(description="One entry per dependency: database, rpc, contract.")
+
+
+class VersionResponse(BaseModel):
+    version: str = Field(description="Application version.")
+    commit_sha: str | None = Field(
+        default=None,
+        description="Git commit SHA of the running build (from GIT_COMMIT_SHA), or null if unset.",
+    )
+    python_version: str = Field(description="Python runtime version.")

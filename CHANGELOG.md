@@ -41,6 +41,8 @@ v0.2.0 compatibility and `POST /policy/preview` are not in this release.
   from the `/health` liveness check.
 - `GET /metrics` (Prometheus), with route templates, never IDs, as labels.
 - Request IDs (`X-Request-ID`) and JSON logs with secret redaction.
+- Security headers: `X-Content-Type-Options: nosniff`, and
+  `Cache-Control: no-store` on everything but the API docs.
 - Alembic migrations, run at startup. A v0.1 database is adopted
   automatically (stamped at the initial revision, then upgraded).
 - Dockerfile (non-root, hash-pinned install), `docker-compose.yml` for
@@ -48,6 +50,7 @@ v0.2.0 compatibility and `POST /policy/preview` are not in this release.
   SQLite backups).
 - SDK: `BridleClient(api_key=...)`, `BridleAuthError` (401) and
   `BridleRateLimited` (429, with `retry_after`).
+- SDK API reference, generated from docstrings with pdoc and built in CI.
 
 ### Changed
 

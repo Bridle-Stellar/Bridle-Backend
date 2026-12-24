@@ -6,6 +6,9 @@ the payment**. This document records what the x402 protocol requires (from
 the sources linked below, read on 2026-12-04), how Bridle fits in, and the
 limits of the guarantee.
 
+Building a paid API that accepts x402 payments from Bridle agents? See the
+seller guide in [docs/X402_SELLER.md](X402_SELLER.md).
+
 ## What x402 specifies (v2, Stellar "exact" scheme)
 
 Sources:
