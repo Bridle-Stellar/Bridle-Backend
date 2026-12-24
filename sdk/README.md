@@ -42,6 +42,12 @@ async with BridleAsyncClient(relay_url="https://your-bridle-instance", agent_sec
     result = await client.pay(destination="GDESTINATION...", amount="1000000", token="native")
 ```
 
+For native XLM amounts, `decimal_to_stroops("1.25")` converts an exact
+decimal amount to `12500000` stroops, and `stroops_to_decimal(12500000)`
+returns an exact `Decimal`. These helpers reject floats, non-positive values,
+and amounts that cannot be represented at seven decimal places. `pay()`
+continues to accept integer stroops or their integer string representation.
+
 ### The relay doesn't get to choose what you sign
 
 Before signing, the SDK decodes both authorization entries the relay

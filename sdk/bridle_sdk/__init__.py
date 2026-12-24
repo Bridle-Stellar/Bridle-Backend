@@ -19,9 +19,11 @@ __all__ = [
     "BridleRejected",
     "BridleUpstreamError",
     "BridleVerificationError",
+    "decimal_to_stroops",
     "FetchResult",
     "PaymentResult",
     "X402Error",
     "X402Payment",
     "X402PaymentFailed",
+    "stroops_to_decimal",
 ]
