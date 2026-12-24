@@ -191,6 +191,12 @@ class Settings(BaseSettings):
         default="json", description="'json' for one JSON object per line; 'text' for local reading."
     )
 
+    # --- Build info ----------------------------------------------------------------------
+    git_commit_sha: str | None = Field(
+        default=None,
+        description="Git commit SHA of the running build, served by GET /version.",
+    )
+
     @model_validator(mode="after")
     def _check_safety(self) -> "Settings":
         if self.bridle_auth_disabled and self.bridle_env == "production":

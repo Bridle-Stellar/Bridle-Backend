@@ -1,4 +1,6 @@
-"""GET /ready (readiness) and GET /health (liveness)."""
+"""GET /ready (readiness), GET /health (liveness), and GET /version (build info)."""
+
+import platform
 
 import pytest
 
@@ -104,7 +106,7 @@ async def test_probes_need_no_key_and_are_not_rate_limited(client):
     from app.security import RateLimiters
 
     app.state.rate_limiters = RateLimiters(make_settings(rate_limit_per_ip=1))
-    for path in ("/health", "/ready"):
+    for path in ("/health", "/ready", "/version"):
         statuses = {(await client.get(path, headers={"X-API-Key": ""})).status_code for _ in range(3)}
         assert statuses == {200}
 

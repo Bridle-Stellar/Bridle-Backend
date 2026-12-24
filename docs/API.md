@@ -4,7 +4,7 @@ Human-written reference for all routes in `app/routers/`. For error codes, rejec
 
 ## Authentication
 
-- **Public (no API key):** `GET /health`, `GET /ready`
+- **Public (no API key):** `GET /health`, `GET /ready`, `GET /version`
 - **Protected:** All other routes require an API key via `X-API-Key: <key>` or `Authorization: Bearer <key>` (when API key auth is enabled).
 
 ## Response headers
@@ -23,6 +23,20 @@ curl -s http://localhost:8000/health
 ```
 ```json
 { "status": "ok" }
+```
+
+### `GET /version`
+Build and runtime version info. Does not require a database. Auth: **None**.
+
+```bash
+curl -s http://localhost:8000/version
+```
+```json
+{
+  "version": "0.2.0",
+  "commit_sha": "abc1234",
+  "python_version": "3.12.7"
+}
 ```
 
 ### `GET /ready`
