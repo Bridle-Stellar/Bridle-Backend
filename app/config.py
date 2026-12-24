@@ -142,6 +142,11 @@ class Settings(BaseSettings):
             "calls as a signal to investigate RPC latency, not to raise this number."
         ),
     )
+    max_request_body_bytes: int = Field(
+        default=1_048_576,
+        ge=1,
+        description="Maximum allowed HTTP request body size in bytes (default 1 MiB). Larger bodies are rejected with 413.",
+    )
 
     # --- Deployment environment -----------------------------------------------------
     bridle_env: Literal["development", "test", "production"] = Field(
