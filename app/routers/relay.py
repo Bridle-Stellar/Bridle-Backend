@@ -78,24 +78,19 @@ async def prepare_payment(
     amount = _parse_amount(payload.amount)
     token_contract_id = resolve_token_contract_id(payload.token, settings.network_passphrase)
 
-    # --- Prevent client from tricking the relay into calling another contract ---
-    # If a non-"native" token resolves to the Bridle contract ID, reject before
-    # any RPC calls (cache.get(), client.prepare_*()) so the relay never forwards
-    # a transfer to the wrong contract.
-    if payload.token != "native" and token_contract_id == settings.bridle_contract_id:
-        reason = RejectionReason.UPSTREAM_ERROR
-        record_spend_decision(PaymentStatus.REJECTED.value, reason.value)
-        tx = await _log(
-            db,
-            payload.agent_public_key,
-            payload.destination,
-            payload.token,
-            amount,
-            PaymentStatus.REJECTED,
-            reason,
-            "Payment rejected: token contract ID matches bridle contract ID, which would trick the relay into calling another contract.",
-        )
-        raise _rejection(tx.id, reason, "Token contract ID matches bridle contract ID", payload.destination, payload.amount, payload.token)
+    # Check for existing transaction with same idempotency key
+    if payload.idempotency_key:
+        existing = await db.get(Transaction, payload.idempotency_key)
+        if existing:
+            # Return the existing transaction details without re-processing
+            raise _rejection(
+                existing.id,
+                existing.rejection_reason,
+                existing.detail,
+                existing.destination,
+                str(int(existing.amount)),
+                existing.token,
+            )
 
     policy = await cache.get()
     precheck = precheck_payment(policy, payload.destination, amount)
@@ -156,7 +151,15 @@ async def submit_payment(
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
         tx = await _log(
-            db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message
+            db,
+            payload.agent_public_key,
+            payload.destination,
+            payload.token,
+            amount,
+            PaymentStatus.REJECTED,
+            reason,
+            precheck.message,
+            idempotency_key=payload.idempotency_key,
         )
         raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
 
@@ -173,6 +176,7 @@ async def submit_payment(
             PaymentStatus.REJECTED,
             RejectionReason.UPSTREAM_ERROR,
             "Could not reach the policy contract.",
+            idempotency_key=payload.idempotency_key,
         )
         raise _rejection(
             tx.id,
@@ -196,6 +200,7 @@ async def submit_payment(
             RejectionReason.CHAIN_AUTHORIZATION_DENIED,
             authorization.reason or "Denied by on-chain policy check.",
             contract_tx_hash=authorization.tx_hash or None,
+            idempotency_key=payload.idempotency_key,
         )
         raise _rejection(
             tx.id, RejectionReason.CHAIN_AUTHORIZATION_DENIED, authorization.reason, payload.destination, payload.amount, payload.token
@@ -218,6 +223,7 @@ async def submit_payment(
             None,
             f"Authorized on-chain (tx {authorization.tx_hash}) but delivery failed: {exc}",
             contract_tx_hash=authorization.tx_hash,
+            idempotency_key=payload.idempotency_key,
         )
         raise HTTPException(
             status_code=502,
@@ -238,6 +244,7 @@ async def submit_payment(
         None,
         contract_tx_hash=authorization.tx_hash,
         payment_tx_hash=payment_hash,
+        idempotency_key=payload.idempotency_key,
     )
     return RelayPaymentResponse(
         status=PaymentStatus.APPROVED,
@@ -310,17 +317,20 @@ async def _log(
     *,
     contract_tx_hash: str | None = None,
     payment_tx_hash: str | None = None,
+    idempotency_key: str | None = None,
 ) -> Transaction:
     tx = Transaction(
+        id=idempotency_key,
         agent=agent,
         destination=destination,
         token=token,
-        amount=float(amount),
+        amount=int(amount),
         status=status,
         rejection_reason=reason,
         detail=detail,
         contract_tx_hash=contract_tx_hash,
         payment_tx_hash=payment_tx_hash,
+        settlement_tx_hash=settlement_tx_hash,
         source="relay",
     )
     db.add(tx)
