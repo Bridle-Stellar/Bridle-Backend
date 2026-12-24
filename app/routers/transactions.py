@@ -10,11 +10,18 @@ keyset pagination only touches this file.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import csv
+import enum
+import io
+import json
+from collections.abc import AsyncIterator, Sequence
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from fastapi.responses import StreamingResponse
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -33,6 +40,22 @@ from app.services.policy_cache import PolicyStateCache
 router = APIRouter(prefix="/transactions", tags=["transactions"])
 
 MAX_PAGE_SIZE = 200
+EXPORT_BATCH_SIZE = 500
+EXPORT_COLUMNS = (
+    "id",
+    "agent",
+    "destination",
+    "token",
+    "amount",
+    "status",
+    "rejection_reason",
+    "detail",
+    "payment_tx_hash",
+    "contract_tx_hash",
+    "source",
+    "created_at",
+)
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 @router.get(
@@ -132,6 +155,45 @@ async def stats(
 
 
 @router.get(
+    "/export",
+    summary="Export transactions",
+    description="Stream all matching transactions as CSV or JSON without loading all rows into memory.",
+    responses={
+        200: {
+            "description": "Streamed CSV or JSON export.",
+            "content": {
+                "text/csv": {},
+                "application/json": {},
+            },
+        }
+    },
+)
+async def export_transactions(
+    db: AsyncSession = Depends(get_db),
+    format: Literal["csv", "json"] = Query(default="csv", description="Export format: 'csv' or 'json'."),
+    status: PaymentStatus | None = Query(default=None, description="Filter to only approved or only rejected."),
+    destination: str | None = Query(default=None, description="Filter to a single destination address."),
+    start_date: datetime | None = Query(default=None, description="Inclusive lower bound on created_at (ISO 8601)."),
+    end_date: datetime | None = Query(default=None, description="Exclusive upper bound on created_at (ISO 8601)."),
+) -> StreamingResponse:
+    filters = _build_filters(status, destination, start_date, end_date)
+    stmt = select(Transaction).where(*filters).order_by(Transaction.created_at.desc()).execution_options(yield_per=EXPORT_BATCH_SIZE)
+
+    if format == "json":
+        return StreamingResponse(
+            _stream_json(db, stmt),
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="transactions.json"'},
+        )
+
+    return StreamingResponse(
+        _stream_csv(db, stmt),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="transactions.csv"'},
+    )
+
+
+@router.get(
     "/{transaction_id}",
     response_model=TransactionOut,
     summary="Get a single transaction",
@@ -207,3 +269,75 @@ def _floor_to_bucket(dt: datetime, bucket: str) -> datetime:
     if bucket == "hour":
         return dt.replace(minute=0, second=0, microsecond=0)
     return dt.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _format_amount(amount: float) -> str:
+    return format(Decimal(str(amount)), "f")
+
+
+def _enum_value(val: enum.Enum | str | None) -> str | None:
+    if val is None:
+        return None
+    return str(val.value) if isinstance(val, enum.Enum) else val
+
+
+def _escape_csv_cell(value: str | None) -> str:
+    if value is None:
+        return ""
+    if value.startswith(_CSV_FORMULA_PREFIXES):
+        return f"'{value}"
+    return value
+
+
+def _transaction_to_dict(tx: Transaction) -> dict[str, str | None]:
+    created_at = tx.created_at if tx.created_at.tzinfo is not None else tx.created_at.replace(tzinfo=timezone.utc)
+    return {
+        "id": tx.id,
+        "agent": tx.agent,
+        "destination": tx.destination,
+        "token": tx.token,
+        "amount": _format_amount(tx.amount),
+        "status": _enum_value(tx.status),
+        "rejection_reason": _enum_value(tx.rejection_reason),
+        "detail": tx.detail,
+        "payment_tx_hash": tx.payment_tx_hash,
+        "contract_tx_hash": tx.contract_tx_hash,
+        "source": tx.source,
+        "created_at": created_at.isoformat(),
+    }
+
+
+async def _stream_transactions(db: AsyncSession, stmt: Select[Transaction]) -> AsyncIterator[Transaction]:
+    result = await db.stream_scalars(stmt)
+    try:
+        async for partition in result.partitions(EXPORT_BATCH_SIZE):
+            for tx in partition:
+                yield tx
+    finally:
+        await result.close()
+
+
+async def _stream_csv(db: AsyncSession, stmt: Select[Transaction]) -> AsyncIterator[str]:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(EXPORT_COLUMNS)
+    yield buf.getvalue()
+    buf.seek(0)
+    buf.truncate(0)
+
+    async for tx in _stream_transactions(db, stmt):
+        row = _transaction_to_dict(tx)
+        writer.writerow([_escape_csv_cell(row[col]) for col in EXPORT_COLUMNS])
+        yield buf.getvalue()
+        buf.seek(0)
+        buf.truncate(0)
+
+
+async def _stream_json(db: AsyncSession, stmt: Select[Transaction]) -> AsyncIterator[str]:
+    yield "["
+    first = True
+    async for tx in _stream_transactions(db, stmt):
+        prefix = "" if first else ","
+        first = False
+        yield prefix + json.dumps(_transaction_to_dict(tx))
+    yield "]"

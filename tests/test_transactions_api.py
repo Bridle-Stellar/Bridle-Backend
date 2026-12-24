@@ -3,6 +3,8 @@ Tests for the transaction log API: filtering, pagination, and the
 aggregate summary/stats calculations.
 """
 
+import csv
+import io
 from datetime import datetime, timedelta, timezone
 
 import pytest

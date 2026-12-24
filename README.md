@@ -389,6 +389,7 @@ successful settlement.
 
 ```bash
 curl "http://localhost:8000/transactions?status=rejected&limit=20"
+curl "http://localhost:8000/transactions/export?format=csv&status=approved" -o transactions.csv
 curl "http://localhost:8000/transactions/summary"
 curl "http://localhost:8000/transactions/stats?bucket=day"
 curl "http://localhost:8000/transactions/{id}"
