@@ -40,6 +40,8 @@ from app.schemas import (
     KillSwitchRequest,
     PolicyResponse,
     PolicyUnavailableResponse,
+    PreviewSpendRequest,
+    PreviewSpendResponse,
     RemoveAgentRequest,
     RemoveAllowlistEntryRequest,
     SetDailyCapRequest,
@@ -104,6 +106,50 @@ async def get_policy(
         remaining_today=status.remaining_today,
         period_start=datetime.fromtimestamp(status.period_start, tz=timezone.utc),
         fetched_at=view.fetched_at,
+    )
+
+
+@router.post(
+    "/preview",
+    response_model=PreviewSpendResponse,
+    responses={502: {"description": "The policy preview could not be simulated on-chain.", "model": PolicyUnavailableResponse}},
+    summary="Preview whether a spend would be approved or rejected",
+    description=(
+        "Simulates the contract's read-only `preview_spend` without writing anything to the chain or database. "
+        "If the chain simulation fails, returns 502; it never returns a default outcome."
+    ),
+)
+async def preview_spend(
+    payload: PreviewSpendRequest,
+    client: SorobanContractClient = Depends(get_soroban_client),
+    settings: Settings = Depends(get_app_settings),
+) -> PreviewSpendResponse:
+    try:
+        amount = int(payload.amount)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="amount must be a valid integer string.") from exc
+    if amount <= 0:
+        raise HTTPException(status_code=422, detail="amount must be greater than zero.")
+
+    try:
+        outcome = await asyncio.wait_for(
+            client.preview_spend(payload.agent_public_key, payload.destination, payload.token, amount),
+            timeout=settings.request_timeout_seconds,
+        )
+    except Exception as exc:  # noqa: BLE001 - any simulation failure is a 502, never a fallback outcome
+        logger.exception("Could not simulate preview_spend on the chain")
+        message = (
+            "Timed out simulating preview_spend on the chain."
+            if isinstance(exc, TimeoutError)
+            else f"Could not simulate preview_spend on the chain: {exc}"
+        )
+        raise HTTPException(status_code=502, detail={"error": "policy_unavailable", "message": message}) from exc
+
+    return PreviewSpendResponse(
+        outcome="approved" if outcome.approved else "rejected",
+        reason=outcome.reason,
+        spent_today=outcome.spent_today,
+        remaining_today=outcome.remaining_today,
     )
 
 
