@@ -1,0 +1,98 @@
+# Prometheus alert rules for Bridle Backend.
+#
+# Load this file in your Prometheus config (or via rule_files) and validate
+# it with: promtool check rules ops/alerts.yml
+#
+# Every metric used here is defined in app/metrics.py and exposed at
+# GET /metrics (API key required; see docs/DEPLOYMENT.md "Monitoring").
+# Labels are fixed sets, so these expressions never contain addresses,
+# amounts, keys or XDR.
+
+groups:
+  - name: bridle-backend
+    rules:
+      # 1. HTTP 5xx responses. A steady stream of 5xx means the relay,
+      #    a chain-read endpoint or the API itself is failing for callers.
+      - alert: BridleHttp5xxErrors
+        expr: sum by (route) (rate(bridle_http_requests_total{status=~"5.."}[5m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bridle HTTP 5xx responses on {{ $labels.route }}"
+          description: >-
+            {{ $labels.route }} is returning 5xx responses at
+            {{ $value | humanize }}/s over the last 5 minutes. Check the
+            service logs and GET /ready.
+
+      # 2. Slow HTTP requests. p95 latency above 5 seconds per route is a
+      #    signal of RPC slowness or a saturated process; the default
+      #    REQUEST_TIMEOUT_SECONDS is 8 s, so 5 s leaves time to react.
+      - alert: BridleHttpLatencyHigh
+        expr: >-
+          histogram_quantile(
+            0.95,
+            sum by (le, route) (rate(bridle_http_request_duration_seconds_bucket[5m]))
+          ) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bridle p95 HTTP latency above 5s on {{ $labels.route }}"
+          description: >-
+            p95 request latency for {{ $labels.route }} is
+            {{ $value | humanizeDuration }} over the last 5 minutes. Check
+            Soroban RPC health and GET /ready; compare with the latency
+            note in the README.
+
+      # 3. Payments rejected because the chain call failed. These are not
+      #    policy rejections: an agent's payment failed due to an upstream
+      #    error (RPC or contract call failure). Any sustained rate is a
+      #    payment outage.
+      - alert: BridleSpendUpstreamErrors
+        expr: >-
+          sum by (reason) (
+            rate(bridle_spend_decisions_total{outcome="rejected",reason="upstream_error"}[5m])
+          ) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bridle payments are failing with upstream_error"
+          description: >-
+            The relay is rejecting {{ $value | humanize }}/s spend decisions
+            with reason=upstream_error over the last 5 minutes. Check the
+            Soroban RPC endpoint, the contract ID and GET /ready.
+
+      # 4. Soroban RPC calls that raise. A rising error rate on an RPC
+      #    method precedes relay failures and stale policy reads.
+      - alert: BridleRpcErrors
+        expr: sum by (method) (rate(bridle_rpc_errors_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bridle Soroban RPC errors on {{ $labels.method }}"
+          description: >-
+            RPC method {{ $labels.method }} raised at
+            {{ $value | humanize }}/s over the last 5 minutes. Check the RPC
+            endpoint and network passphrase.
+
+      # 5. Slow Soroban RPC calls. p95 above 5 seconds is close to the
+      #    default REQUEST_TIMEOUT_SECONDS (8 s) and will show up as slow
+      #    relay calls and readiness failures.
+      - alert: BridleRpcLatencyHigh
+        expr: >-
+          histogram_quantile(
+            0.95,
+            sum by (le, method) (rate(bridle_rpc_request_duration_seconds_bucket[5m]))
+          ) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bridle p95 Soroban RPC latency above 5s on {{ $labels.method }}"
+          description: >-
+            p95 latency for RPC method {{ $labels.method }} is
+            {{ $value | humanizeDuration }} over the last 5 minutes. Check
+            the RPC provider's status and latency.

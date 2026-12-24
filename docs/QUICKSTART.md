@@ -21,6 +21,22 @@ curl -s http://localhost:8000/ready
 # {"status": "ready", "checks": {...}}
 ```
 
+## Replay a ledger range
+
+After an outage, replay contract events into the local transaction log with
+an inclusive ledger range. The command is safe to rerun: spend transactions
+are deduplicated by contract transaction hash, and raw contract events are
+deduplicated by their ledger, type, topics, and payload.
+
+```bash
+python -m app.backfill --from 1000 --to 1200 --dry-run
+python -m app.backfill --from 1000 --to 1200
+```
+
+The dry run fetches and counts matching events without initializing or writing
+the database. The command uses the configured `SOROBAN_RPC_URL`,
+`BRIDLE_CONTRACT_ID`, and `DATABASE_URL`.
+
 ## 2. Inspect the current on-chain policy
 
 ```bash

@@ -1,0 +1,38 @@
+# Local hooks mirroring the lint, format and type-check steps CI runs
+# (.github/workflows/ci.yml), so the same findings show up before a push
+# instead of after a CI round trip.
+#
+# One-time setup, from the repo root, in the environment CI's tools come from:
+#   pip install --require-hashes -r requirements-dev.lock
+#   pip install --no-deps -e sdk/
+#   pip install pre-commit        # or: pipx install pre-commit
+#   pre-commit install
+#
+# The hooks use `language: system` on purpose: they run the ruff and mypy
+# installed from requirements-dev.lock, which is exactly what CI runs. An
+# isolated hook environment would need its own copy of pydantic, stellar-sdk
+# and the rest for mypy to resolve imports, which is slow and drifts from the
+# locked versions.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check --fix
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format
+        language: system
+        types_or: [python, pyi]
+      - id: mypy
+        name: mypy
+        # No filenames: mypy.ini already scopes the check to app and
+        # sdk/bridle_sdk, the same set CI type-checks.
+        entry: mypy
+        language: system
+        files: ^(app/|sdk/bridle_sdk/).*\.py$
+        pass_filenames: false
+        require_serial: true

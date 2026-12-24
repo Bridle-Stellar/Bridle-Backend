@@ -1,0 +1,23 @@
+# Typos spell checker configuration.
+# See https://github.com/crate-ci/typos/blob/master/docs/reference.md
+
+[files]
+extend-exclude = [
+  # Machine-generated hash-pinned lockfiles contain base64/hex hashes that
+  # trigger false positives.
+  "requirements.lock",
+  "requirements-dev.lock",
+  # Alembic migration revisions and generated cache/build directories.
+  "migrations/versions/",
+]
+
+[default.extend-words]
+# Domain-specific Stellar / Soroban / crypto / protocol terms.
+soroban = "soroban"
+stroops = "stroops"
+xdr = "xdr"
+ed25519 = "ed25519"
+relayer = "relayer"
+relayers = "relayers"
+friendbot = "friendbot"
+passphrase = "passphrase"
