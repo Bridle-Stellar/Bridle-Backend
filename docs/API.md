@@ -7,6 +7,10 @@ Human-written reference for all routes in `app/routers/`. For error codes, rejec
 - **Public (no API key):** `GET /health`, `GET /ready`, `GET /version`
 - **Protected:** All other routes require an API key via `X-API-Key: <key>` or `Authorization: Bearer <key>` (when API key auth is enabled).
 
+## Response headers
+
+All responses carry `X-Content-Type-Options: nosniff`, and all except the API docs carry `Cache-Control: no-store`. See the README's "Security headers".
+
 ---
 
 ## Meta & Health (`app/routers/health.py`, `app/routers/metrics.py`)
@@ -47,7 +51,7 @@ curl -s http://localhost:8000/ready
   "checks": {
     "database": { "ok": true },
     "rpc": { "ok": true, "network_passphrase": "Test SDF Network ; September 2015" },
-    "contract": { "ok": true, "contract_id": "C...", "version_check": "unavailable" }
+    "contract": { "ok": true, "contract_id": "C...", "version": "0.2.0", "supported_interface": "bridle-policy-v1", "version_check": "ok" }
   }
 }
 ```
@@ -84,6 +88,23 @@ curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/policy?fresh=false"
   "remaining_today": 10000000,
   "period_start": "2026-12-19T00:00:00Z",
   "fetched_at": "2026-12-19T12:00:00Z"
+}
+```
+
+### `POST /policy/preview`
+Simulates the contract's read-only `preview_spend` without writing anything on-chain or in the database. Auth: **API Key**. Returns `502` if the chain simulation fails.
+
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"agent_public_key":"G...","destination":"G...","amount":"1000000","token":"native"}' \
+  http://localhost:8000/policy/preview
+```
+```json
+{
+  "outcome": "rejected",
+  "reason": "ExceedsPerCallMax",
+  "spent_today": null,
+  "remaining_today": null
 }
 ```
 

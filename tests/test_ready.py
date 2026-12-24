@@ -30,8 +30,10 @@ async def test_ready_when_every_check_passes(client):
     assert body["status"] == "ready"
     assert set(body["checks"]) == {"database", "rpc", "contract"}
     assert all(c["ok"] for c in body["checks"].values())
-    # Pending Bridle Contract v0.2's version(); reported, not hidden.
-    assert body["checks"]["contract"]["version_check"] == "unavailable"
+    contract = body["checks"]["contract"]
+    assert contract["version"] == "0.2.0"
+    assert contract["supported_interface"] == "bridle-policy-v1"
+    assert contract["version_check"] == "ok"
 
 
 async def test_rpc_down_is_503(client, fake_client):
@@ -109,36 +111,133 @@ async def test_probes_need_no_key_and_are_not_rate_limited(client):
         assert statuses == {200}
 
 
-async def test_version_default_without_commit_sha(client):
-    _use_settings(git_commit_sha=None)
-    response = await client.get("/version")
+async def test_contract_version_mismatch_warns_by_default(client, fake_client, caplog):
+    _use_settings(expected_contract_version="0.2.0", contract_version_mismatch_action="warn")
+    fake_client.contract_version = "0.1.0"
+    with caplog.at_level("WARNING", logger="bridle.health"):
+        response = await client.get("/ready")
     assert response.status_code == 200
-    assert response.json() == {
-        "version": app.version,
-        "commit_sha": None,
-        "python_version": platform.python_version(),
-    }
+    contract = response.json()["checks"]["contract"]
+    assert contract["ok"] is True
+    assert contract["version"] == "0.1.0"
+    assert contract["supported_interface"] == "bridle-policy-v1"
+    assert contract["version_check"] == "mismatch"
+    assert "0.1.0" in contract["warning"]
+    assert "0.2.0" in contract["warning"]
+    assert any("mismatch" in rec.message.lower() for rec in caplog.records)
 
 
-async def test_version_with_commit_sha(client):
-    _use_settings(git_commit_sha="deadbeef1234")
-    response = await client.get("/version")
+async def test_contract_version_mismatch_fails_when_configured(client, fake_client):
+    _use_settings(expected_contract_version="0.2.0", contract_version_mismatch_action="fail")
+    fake_client.contract_version = "0.3.0"
+    response = await client.get("/ready")
+    assert response.status_code == 503
+    contract = response.json()["checks"]["contract"]
+    assert contract["ok"] is False
+    assert contract["version"] == "0.3.0"
+    assert contract["version_check"] == "mismatch"
+    assert "0.3.0" in contract["error"]
+
+
+async def test_contract_interface_mismatch_fails_when_configured(client, fake_client):
+    _use_settings(
+        expected_contract_version="0.2.0",
+        expected_contract_interface="bridle-policy-v2",
+        contract_version_mismatch_action="fail",
+    )
+    fake_client.contract_interface = "bridle-policy-v1"
+    response = await client.get("/ready")
+    assert response.status_code == 503
+    contract = response.json()["checks"]["contract"]
+    assert contract["ok"] is False
+    assert contract["version_check"] == "mismatch"
+    assert "supported_interface" in contract["error"]
+
+
+async def test_contract_version_unavailable_warns_or_fails(client, fake_client, caplog):
+    from app.services.soroban_client import SorobanCallError
+
+    fake_client.version_error = SorobanCallError("version simulation failed: MissingValue")
+
+    _use_settings(contract_version_mismatch_action="warn")
+    with caplog.at_level("WARNING", logger="bridle.health"):
+        response = await client.get("/ready")
     assert response.status_code == 200
-    assert response.json() == {
-        "version": app.version,
-        "commit_sha": "deadbeef1234",
-        "python_version": platform.python_version(),
-    }
+    assert response.json()["checks"]["contract"]["version_check"] == "unavailable"
+    assert any("unavailable" in rec.message.lower() for rec in caplog.records)
+
+    _use_settings(contract_version_mismatch_action="fail")
+    response = await client.get("/ready")
+    assert response.status_code == 503
+    assert response.json()["checks"]["contract"]["ok"] is False
+    assert response.json()["checks"]["contract"]["version_check"] == "unavailable"
 
 
-async def test_version_works_without_database(client):
-    _use_settings(git_commit_sha="abc1234")
+async def test_soroban_client_reads_version_and_supported_interface_via_fake_rpc():
+    from types import SimpleNamespace
 
-    async def broken_db():
-        raise OSError("database unavailable")
-        yield  # pragma: no cover
+    from stellar_sdk import scval
 
-    app.dependency_overrides[get_db] = broken_db
-    response = await client.get("/version")
-    assert response.status_code == 200
-    assert response.json()["commit_sha"] == "abc1234"
+    from app.services.soroban_client import SorobanCallError, SorobanContractClient
+
+    settings = make_settings()
+    soroban_client = SorobanContractClient(settings)
+
+    class FakeRpcServer:
+        def __init__(self, responses: dict[str, object]):
+            self._responses = responses
+
+        async def simulate_transaction(self, tx):
+            op = tx.transaction.operations[0]
+            fn = op.host_function.invoke_contract.function_name.sc_symbol.decode()
+            val = self._responses[fn]
+            if isinstance(val, Exception):
+                return SimpleNamespace(error=str(val), results=None)
+            return SimpleNamespace(error=None, results=[SimpleNamespace(xdr=val.to_xdr())])
+
+    soroban_client._server = FakeRpcServer(  # type: ignore[assignment]
+        {
+            "version": scval.to_string("0.2.0"),
+            "supported_interface": scval.to_symbol("bridle-policy-v1"),
+        }
+    )
+    assert await soroban_client.get_contract_version() == "0.2.0"
+    assert await soroban_client.get_supported_interface() == "bridle-policy-v1"
+
+    soroban_client._server = FakeRpcServer({"supported_interface": scval.to_uint32(2)})  # type: ignore[assignment]
+    assert await soroban_client.get_supported_interface() == "2"
+
+    soroban_client._server = FakeRpcServer(  # type: ignore[assignment]
+        {
+            "version": scval.to_bool(True),
+            "supported_interface": scval.to_bool(False),
+        }
+    )
+    with pytest.raises(SorobanCallError):
+        await soroban_client.get_contract_version()
+    with pytest.raises(SorobanCallError):
+        await soroban_client.get_supported_interface()
+
+
+async def test_startup_lifespan_checks_contract_version(monkeypatch, fake_client, caplog):
+    from app import main as main_mod
+
+    async def noop_init_db():
+        pass
+
+    monkeypatch.setattr(main_mod, "init_db", noop_init_db)
+    monkeypatch.setattr(main_mod, "SorobanContractClient", lambda _settings: fake_client)
+
+    fake_client.contract_version = "0.1.0"
+    warn_settings = make_settings(sync_worker_enabled=False, contract_version_mismatch_action="warn")
+    monkeypatch.setattr(main_mod, "get_settings", lambda: warn_settings)
+    with caplog.at_level("WARNING", logger="bridle.health"):
+        async with main_mod.lifespan(app):
+            assert app.state.contract_version_check["version_check"] == "mismatch"
+    assert any("mismatch" in rec.message.lower() for rec in caplog.records)
+
+    fail_settings = make_settings(sync_worker_enabled=False, contract_version_mismatch_action="fail")
+    monkeypatch.setattr(main_mod, "get_settings", lambda: fail_settings)
+    with pytest.raises(RuntimeError, match="mismatch"):
+        async with main_mod.lifespan(app):
+            pass

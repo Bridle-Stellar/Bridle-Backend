@@ -69,11 +69,15 @@ class X402Payment:
 
 @dataclass
 class FetchResult:
+    """The final response from BridleClient.fetch(), and the payment made for it, if any."""
+
     response: Any  # httpx.Response of the final request
     payment: X402Payment | None = None  # None when no payment was needed
 
 
 def network_for(passphrase: str) -> str:
+    """The x402 network identifier (e.g. "stellar:testnet") for a Stellar
+    network passphrase. Raises X402Error if it is not a known network."""
     try:
         return _NETWORKS[passphrase]
     except KeyError as exc:
@@ -81,6 +85,8 @@ def network_for(passphrase: str) -> str:
 
 
 def b64_json_decode(value: str, what: str) -> dict:
+    """Decode a base64-encoded JSON object. Raises X402Error, naming `what`,
+    if `value` is anything else."""
     try:
         data = json.loads(base64.b64decode(value, validate=True))
     except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
@@ -91,10 +97,13 @@ def b64_json_decode(value: str, what: str) -> dict:
 
 
 def b64_json_encode(data: dict) -> str:
+    """Encode `data` as compact JSON in standard base64, as x402 headers require."""
     return base64.b64encode(json.dumps(data, separators=(",", ":")).encode("utf-8")).decode("ascii")
 
 
 def parse_payment_required(headers: Any) -> dict:
+    """The PaymentRequired object from a 402 response's headers. Raises
+    X402Error if it is missing, malformed, or not x402 v2."""
     raw = headers.get(HEADER_PAYMENT_REQUIRED)
     if not raw:
         raise X402Error(f"Server answered 402 without a {HEADER_PAYMENT_REQUIRED} header; only x402 v2 is supported.")
@@ -192,6 +201,8 @@ def sign_payment_transaction(
 
 
 def build_payment_payload(required: dict, requirement: dict, transaction_xdr: str) -> dict:
+    """The PaymentPayload to send in the PAYMENT-SIGNATURE header, for the
+    chosen `requirement` and the transaction that pays it."""
     payload: dict = {"x402Version": X402_VERSION, "accepted": requirement, "payload": {"transaction": transaction_xdr}}
     if "resource" in required:
         payload["resource"] = required["resource"]
@@ -199,6 +210,9 @@ def build_payment_payload(required: dict, requirement: dict, transaction_xdr: st
 
 
 def parse_settlement(headers: Any) -> dict | None:
+    """The settlement result from the PAYMENT-RESPONSE header, or None if the
+    server sent none. An undecodable header is returned, cut to 200
+    characters, as {"unparseable": ...} rather than raising."""
     raw = headers.get(HEADER_PAYMENT_RESPONSE)
     if not raw:
         return None

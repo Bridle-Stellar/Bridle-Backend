@@ -38,6 +38,9 @@ are in `sdk/tests/` and must not import `app`. To run them the way CI does:
 cd sdk && pip install ".[test]" && python -m pytest tests
 ```
 
+To add a new agent-framework adapter under `sdk/bridle_sdk/integrations/`,
+see [docs/NEW_INTEGRATION.md](docs/NEW_INTEGRATION.md).
+
 The unit tests never touch a network. If your change touches how this
 backend talks to the chain (the relay flow, the decoders, the write
 proxy), also run the opt-in testnet integration test and say in the PR
@@ -117,6 +120,12 @@ an issue first. Docs fixes and typos can go straight to a PR.
   transaction hash you didn't actually create or observe.
 - CI must be green. A maintainer reviews every PR; changes to the relay
   flow, signing, or the decoders need extra review time.
+
+## Releases
+
+Releases are manual and require maintainer approval. See
+[docs/RELEASING.md](docs/RELEASING.md) for the full Backend and `bridle-sdk`
+release checklist, including TestPyPI dry-run instructions.
 
 ## Security issues
 
