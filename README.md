@@ -156,6 +156,8 @@ Then open http://127.0.0.1:8000/docs for interactive OpenAPI docs.
 Or with Docker: `docker compose up --build` (local) or see
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production image, reverse
 proxy settings, Prometheus metrics at `GET /metrics`, and SQLite backups.
+Hit a setup or runtime error? See
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 The database schema is managed by Alembic migrations (`migrations/`),
 which the app applies at startup. See "Database migrations" below.
