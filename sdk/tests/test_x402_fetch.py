@@ -87,17 +87,22 @@ SETTLED = {"success": True, "transaction": "cd" * 32, "network": "stellar:testne
 class World:
     """Records every request; answers as the paid API and the relay would."""
 
-    def __init__(self, *, required=None, required_header=None, prepare=None, authorize=None, paid=None):
+    def __init__(self, *, required=None, required_header=None, prepare=None, authorize=None, settlement=None, paid=None):
         self.requests: list[httpx.Request] = []
         self.required_header = required_header if required_header is not None else _b64(required or _required())
         self.prepare = prepare or (lambda: httpx.Response(200, json=_prepared()))
         self.authorize = authorize or (lambda: httpx.Response(200, json=APPROVED))
+        self.settlement = settlement or (lambda request: httpx.Response(200, json={}))
         self.paid = paid or (lambda: httpx.Response(200, json={"data": 42}, headers={"PAYMENT-RESPONSE": _b64(SETTLED)}))
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if request.url.host == "relay.test":
-            return self.prepare() if request.url.path.endswith("/prepare") else self.authorize()
+            if request.url.path.endswith("/prepare"):
+                return self.prepare()
+            if request.url.path.endswith("/settlement"):
+                return self.settlement(request)
+            return self.authorize()
         if "PAYMENT-SIGNATURE" in request.headers:
             return self.paid()
         return httpx.Response(402, json={}, headers={"PAYMENT-REQUIRED": self.required_header})
@@ -143,7 +148,7 @@ def test_approved_payment_is_signed_once_and_retried(world):
 
     assert result.response.status_code == 200
     assert result.response.json() == {"data": 42}
-    assert w.relay_calls() == ["/relay/x402/prepare", "/relay/x402/authorize"]
+    assert w.relay_calls() == ["/relay/x402/prepare", "/relay/x402/authorize", "/relay/x402/settlement"]
     calls = w.api_calls()
     assert len(calls) == 2 and "PAYMENT-SIGNATURE" not in calls[0].headers
 
@@ -158,7 +163,33 @@ def test_approved_payment_is_signed_once_and_retried(world):
 
     assert result.payment.transaction_id == "bridle-tx-1"
     assert result.payment.settlement == SETTLED
+    assert result.payment.settlement_tx_hash == "cd" * 32
     assert result.payment.remaining_today == 90000.0
+
+
+def test_settlement_tx_hash_is_reported_back_to_the_relay(world):
+    w = world()
+    _client().fetch(API)
+    reported = [r for r in w.requests if r.url.host == "relay.test" and r.url.path.endswith("/settlement")]
+    assert len(reported) == 1
+    assert json.loads(reported[0].content) == {"transaction_id": "bridle-tx-1", "settlement_tx_hash": "cd" * 32}
+
+
+def test_malformed_settlement_hash_is_not_reported(world):
+    malformed = {**SETTLED, "transaction": "not-a-transaction-hash"}
+    w = world(paid=lambda: httpx.Response(200, json={"data": 42}, headers={"PAYMENT-RESPONSE": _b64(malformed)}))
+    result = _client().fetch(API)
+    assert result.payment is not None
+    assert result.payment.settlement_tx_hash is None
+    assert w.relay_calls() == ["/relay/x402/prepare", "/relay/x402/authorize"]
+
+
+def test_settlement_report_failure_does_not_hide_a_paid_response(world):
+    w = world(settlement=lambda request: httpx.Response(500, json={"detail": "boom"}))
+    result = _client().fetch(API)
+    assert result.response.status_code == 200
+    assert result.payment.settlement_tx_hash == "cd" * 32
+    assert "/relay/x402/settlement" in w.relay_calls()
 
 
 async def test_async_variant_pays_the_same_way(world):
@@ -167,6 +198,8 @@ async def test_async_variant_pays_the_same_way(world):
     assert result.response.status_code == 200
     assert len(w.api_calls()) == 2
     assert result.payment is not None
+    assert result.payment.settlement_tx_hash == "cd" * 32
+    assert w.relay_calls() == ["/relay/x402/prepare", "/relay/x402/authorize", "/relay/x402/settlement"]
 
 
 def test_no_402_means_no_payment_and_no_relay_call(world):
