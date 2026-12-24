@@ -1,0 +1,23 @@
+# Example Kubernetes Service for Bridle Backend.
+# NOT PRODUCTION-HARDENED: add ingress, load balancer configuration, TLS termination,
+# and network policies based on your security requirements before using in production.
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: bridle-backend
+  namespace: default
+  labels:
+    app: bridle-backend
+  annotations:
+    description: "Example Bridle Backend service. NOT PRODUCTION-HARDENED."
+spec:
+  type: ClusterIP  # For internal access only. Change to LoadBalancer or NodePort for external access.
+  selector:
+    app: bridle-backend
+  ports:
+  - name: http
+    port: 8000              # Service port.
+    targetPort: http        # Container port name from the Deployment spec.
+    protocol: TCP
+  sessionAffinity: None     # No session affinity; each request can go to any pod.

@@ -5,6 +5,7 @@ MCP server and the LangChain and CrewAI adapters. No framework needed.
 
 import asyncio
 
+import httpx
 import pytest
 from tool_fakes import RELAY, FakeBridle, Relay
 
@@ -47,6 +48,42 @@ async def test_list_transactions_validates_before_calling_the_relay(kwargs):
     with pytest.raises(BridleToolError):
         await _tools(relay=relay).list_transactions(**kwargs)
     assert relay.requests == []
+
+
+async def test_read_retries_once_after_502():
+    requests = []
+    statuses = iter([502, 200])
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(next(statuses), json={"ok": True})
+
+    tools = BridleTools(RELAY, http_factory=lambda: httpx.AsyncClient(base_url=RELAY, transport=httpx.MockTransport(handle)))
+    assert await tools.get_spend_summary() == {"ok": True}
+    assert len(requests) == 2
+
+
+async def test_read_retries_once_after_timeout():
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) == 1:
+            raise httpx.ReadTimeout("read timed out", request=request)
+        return httpx.Response(200, json={"ok": True})
+
+    tools = BridleTools(RELAY, http_factory=lambda: httpx.AsyncClient(base_url=RELAY, transport=httpx.MockTransport(handle)))
+    assert await tools.get_spend_summary() == {"ok": True}
+    assert len(requests) == 2
+
+
+async def test_read_tool_reports_malformed_json_as_tool_error():
+    def handle(request):
+        return httpx.Response(200, content=b"<html>proxy error</html>", headers={"Content-Type": "text/html"})
+
+    tools = BridleTools(RELAY, http_factory=lambda: httpx.AsyncClient(base_url=RELAY, transport=httpx.MockTransport(handle)))
+    with pytest.raises(BridleToolError, match=r"invalid JSON from /transactions/summary \(HTTP 200"):
+        await tools.get_spend_summary()
 
 
 async def test_rejection_says_nothing_was_paid():

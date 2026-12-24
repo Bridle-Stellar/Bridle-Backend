@@ -1,19 +1,22 @@
 """
-API key auth, rate limiting, request IDs and log redaction (app/security.py,
+API key auth, rate limiting, security headers, request IDs and log redaction (app/security.py,
 app/logging_config.py).
 """
 
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi import Request, Response
 from pydantic import ValidationError
 from stellar_sdk import Keypair
 
+from app.database import get_db
 from app.deps import get_app_settings
 from app.logging_config import JsonFormatter, RedactingFilter, redact
 from app.main import app
-from app.security import API_KEY_HEADER, RateLimiter, RateLimiters, hash_api_key, match_api_key
+from app.security import API_KEY_HEADER, RateLimiter, RateLimiters, hash_api_key, match_api_key, security_headers_middleware
 from tests.conftest import TEST_API_KEY, make_settings
 
 PROTECTED = [("GET", "/transactions"), ("GET", "/transactions/summary"), ("POST", "/relay/prepare"), ("POST", "/relay/submit")]
@@ -90,6 +93,31 @@ def test_auth_disabled_is_refused_in_production():
         make_settings(bridle_auth_disabled=True, bridle_env="production")
 
 
+@pytest.mark.parametrize("rpc_url", ["not-a-url", "ftp://rpc.example", "https://"])
+def test_bad_rpc_url_is_refused_in_config(rpc_url):
+    with pytest.raises(ValidationError, match="SOROBAN_RPC_URL"):
+        make_settings(soroban_rpc_url=rpc_url)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("policy_cache_ttl_seconds", -1),
+        ("auth_entry_validity_ledgers", -1),
+        ("sync_poll_interval_seconds", -1),
+        ("request_timeout_seconds", -1),
+        ("rate_limit_per_ip", 0),
+        ("rate_limit_per_key", 0),
+        ("rate_limit_window_seconds", -1),
+        ("ready_check_timeout_seconds", -1),
+        ("ready_cache_seconds", -1),
+    ],
+)
+def test_negative_or_nonpositive_numbers_are_refused(field, value):
+    with pytest.raises(ValidationError):
+        make_settings(**{field: value})
+
+
 def test_raw_keys_are_refused_in_config():
     with pytest.raises(ValidationError, match="SHA-256 hex digests"):
         make_settings(bridle_api_keys="my-plaintext-key")
@@ -108,6 +136,39 @@ def test_match_api_key():
     assert match_api_key("b", digests) == digests[1]
     assert match_api_key("c", digests) is None
     assert match_api_key("b", []) is None
+
+
+def test_match_api_key_uses_constant_time_comparison(monkeypatch):
+    """Verify that match_api_key uses hmac.compare_digest for timing-safe comparison.
+    This ensures the comparison takes the same time whether or not, and wherever,
+    a digest matches, preventing timing attacks."""
+    import hmac
+
+    compare_digest_calls = []
+    original_compare_digest = hmac.compare_digest
+
+    def tracked_compare_digest(a, b):
+        compare_digest_calls.append((a, b))
+        return original_compare_digest(a, b)
+
+    monkeypatch.setattr(hmac, "compare_digest", tracked_compare_digest)
+
+    digests = [hash_api_key("a"), hash_api_key("b"), hash_api_key("c")]
+
+    # Test match found
+    compare_digest_calls.clear()
+    result = match_api_key("b", digests)
+    assert result == digests[1]
+    # Verify hmac.compare_digest was called for each digest
+    assert len(compare_digest_calls) == 3
+    # Verify it checks all digests even after finding a match (constant time)
+
+    # Test no match
+    compare_digest_calls.clear()
+    result = match_api_key("x", digests)
+    assert result is None
+    # Verify hmac.compare_digest was called for each digest
+    assert len(compare_digest_calls) == 3
 
 
 # -- rate limiting --------------------------------------------------------------------
@@ -166,6 +227,70 @@ def test_idle_buckets_are_pruned():
     now[0] = 5.0
     limiter.hit("fresh")
     assert list(limiter._buckets) == ["fresh"]
+
+
+# -- security headers -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status"),
+    [
+        ("GET", "/transactions", 200),
+        ("GET", "/transactions/summary", 200),
+        ("GET", "/policy", 200),
+        ("GET", "/metrics", 200),
+        ("GET", "/health", 200),
+        ("GET", "/transactions/does-not-exist", 404),
+        ("GET", "/no-such-route", 404),
+        ("POST", "/relay/prepare", 422),
+    ],
+)
+async def test_api_responses_are_nosniff_and_never_stored(client, method, path, status):
+    response = await client.request(method, path)
+    assert response.status_code == status
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+async def test_401_and_429_carry_security_headers(client):
+    _use_settings(rate_limit_per_ip=1)
+    unauthorized = await client.get("/transactions", headers={API_KEY_HEADER: "wrong"})
+    limited = await client.get("/transactions")
+    assert [unauthorized.status_code, limited.status_code] == [401, 429]
+    for response in (unauthorized, limited):
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Cache-Control"] == "no-store"
+
+
+async def test_cors_preflight_carries_security_headers(client):
+    headers = {"Origin": "http://localhost:3000", "Access-Control-Request-Method": "GET"}
+    response = await client.options("/transactions", headers=headers)
+    assert "Access-Control-Allow-Methods" in response.headers  # answered by CORS, not by a route
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+
+@pytest.mark.parametrize(
+    ("path", "content_type"),
+    [("/docs", "text/html"), ("/docs/oauth2-redirect", "text/html"), ("/redoc", "text/html"), ("/openapi.json", "application/json")],
+)
+async def test_api_docs_still_load_and_stay_cacheable(client, path, content_type):
+    response = await client.get(path)
+    assert response.status_code == 200
+    # nosniff makes browsers trust this type, so it has to be the right one.
+    assert response.headers["Content-Type"].startswith(content_type)
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert "Cache-Control" not in response.headers
+    # Swagger UI and ReDoc load from a CDN with inline scripts; a CSP would block them.
+    assert "Content-Security-Policy" not in response.headers
+
+
+async def test_a_route_can_set_its_own_cache_control():
+    async def call_next(_request):
+        return Response(headers={"Cache-Control": "max-age=60"})
+
+    request = Request({"type": "http", "method": "GET", "path": "/anything", "headers": [], "query_string": b"", "server": ("test", 80)})
+    response = await security_headers_middleware(request, call_next)
+    assert response.headers["Cache-Control"] == "max-age=60"
 
 
 # -- request IDs and logs ---------------------------------------------------------------
@@ -227,3 +352,117 @@ def test_settings_errors_never_echo_secret_values():
     with pytest.raises(ValidationError) as info:
         make_settings(relayer_secret_key=seed, bridle_api_keys="not-a-digest")
     assert seed not in str(info.value)
+
+
+# -- scope enforcement ----------------------------------------------------------------
+
+RELAY_KEY = "relay-key-" + "a" * 20
+READ_KEY = "read-key-" + "b" * 21
+ADMIN_KEY = "admin-key-" + "c" * 20
+
+
+def _scoped_settings(**extra):
+    relay_digest = hash_api_key(RELAY_KEY)
+    read_digest = hash_api_key(READ_KEY)
+    admin_digest = hash_api_key(ADMIN_KEY)
+    keys = f"{relay_digest},{read_digest},{admin_digest}"
+    scopes = f"{relay_digest}:relay,{read_digest}:read,{admin_digest}:admin"
+    return make_settings(bridle_api_keys=keys, bridle_api_key_scopes=scopes, **extra)
+
+
+def _use_scoped_settings(**extra):
+    settings = _scoped_settings(**extra)
+    app.dependency_overrides[get_app_settings] = lambda: settings
+    app.state.rate_limiters = RateLimiters(settings)
+    return settings
+
+
+@pytest.mark.parametrize(
+    ("key", "path", "method", "expected_status"),
+    [
+        # relay key: can call relay routes
+        (RELAY_KEY, "/relay/prepare", "POST", 422),  # 422 = missing body, auth passed
+        (RELAY_KEY, "/transactions", "GET", 200),
+        (RELAY_KEY, "/metrics", "GET", 200),
+        # read key: cannot call relay routes
+        (READ_KEY, "/relay/prepare", "POST", 403),
+        (READ_KEY, "/transactions", "GET", 200),
+        (READ_KEY, "/metrics", "GET", 200),
+        # admin key: can call everything
+        (ADMIN_KEY, "/relay/prepare", "POST", 422),
+        (ADMIN_KEY, "/transactions", "GET", 200),
+        (ADMIN_KEY, "/metrics", "GET", 200),
+    ],
+)
+async def test_scope_enforcement(client, method, path, key, expected_status):
+    _use_scoped_settings()
+    response = await client.request(method, path, headers={API_KEY_HEADER: key}, json={})
+    assert response.status_code == expected_status
+
+
+async def test_scope_error_returns_403_with_structured_body(client):
+    _use_scoped_settings()
+    response = await client.post("/relay/prepare", headers={API_KEY_HEADER: READ_KEY}, json={})
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert detail["error"] == "forbidden"
+    assert "relay" in detail["message"]
+    assert "read" in detail["message"]
+
+
+async def test_default_scope_is_read(client):
+    """A key with no entry in BRIDLE_API_KEY_SCOPES gets read scope (least privilege)."""
+    plain_key = "plain-key-no-scope-" + "x" * 10
+    settings = make_settings(bridle_api_keys=hash_api_key(plain_key))
+    app.dependency_overrides[get_app_settings] = lambda: settings
+    app.state.rate_limiters = RateLimiters(settings)
+
+    # read routes pass
+    assert (await client.get("/transactions", headers={API_KEY_HEADER: plain_key})).status_code == 200
+    # relay routes are denied
+    response = await client.post("/relay/prepare", headers={API_KEY_HEADER: plain_key}, json={})
+    assert response.status_code == 403
+    assert response.json()["detail"]["error"] == "forbidden"
+
+
+async def test_auth_disabled_bypasses_scope_checks(client):
+    """When auth is disabled every route is reachable regardless of scope."""
+    settings = make_settings(bridle_auth_disabled=True, bridle_env="development")
+    app.dependency_overrides[get_app_settings] = lambda: settings
+    app.state.rate_limiters = RateLimiters(settings)
+    response = await client.post("/relay/prepare", headers={API_KEY_HEADER: ""}, json={})
+    # 422 = missing required body fields; means auth + scope check passed
+    assert response.status_code == 422
+
+
+def test_key_scope_satisfies_ordering():
+    from app.security import KeyScope
+
+    assert KeyScope.READ.satisfies(KeyScope.READ)
+    assert not KeyScope.READ.satisfies(KeyScope.RELAY)
+    assert not KeyScope.READ.satisfies(KeyScope.ADMIN)
+
+    assert KeyScope.RELAY.satisfies(KeyScope.READ)
+    assert KeyScope.RELAY.satisfies(KeyScope.RELAY)
+    assert not KeyScope.RELAY.satisfies(KeyScope.ADMIN)
+
+    assert KeyScope.ADMIN.satisfies(KeyScope.READ)
+    assert KeyScope.ADMIN.satisfies(KeyScope.RELAY)
+    assert KeyScope.ADMIN.satisfies(KeyScope.ADMIN)
+
+
+def test_invalid_scope_in_config_raises():
+    relay_digest = hash_api_key(RELAY_KEY)
+    with pytest.raises(ValidationError, match="scope must be one of"):
+        make_settings(
+            bridle_api_keys=relay_digest,
+            bridle_api_key_scopes=f"{relay_digest}:superuser",
+        )
+
+
+def test_invalid_digest_in_scope_config_raises():
+    with pytest.raises(ValidationError, match="64-character"):
+        make_settings(
+            bridle_api_keys=hash_api_key(RELAY_KEY),
+            bridle_api_key_scopes="not-a-digest:relay",
+        )

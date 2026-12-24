@@ -1,10 +1,11 @@
 # Agent framework examples (testnet only)
 
-Bridle's tools for LangChain and CrewAI, from `bridle-sdk`:
+Bridle's tools for LangChain, CrewAI, and Microsoft AutoGen Core, from `bridle-sdk`:
 
 ```python
 from bridle_sdk.integrations.langchain import bridle_tools  # pip install "bridle-sdk[langchain]"
 from bridle_sdk.integrations.crewai import bridle_tools  # pip install "bridle-sdk[crewai]"
+from bridle_sdk.integrations.autogen import bridle_tools  # pip install "bridle-sdk[autogen]"
 
 tools = bridle_tools(client)  # read-only tools + pay + fetch_paid_url
 tools = bridle_tools(client, payments=False)  # read-only tools only
@@ -31,6 +32,8 @@ How failures reach the model:
   whose outcome is unknown could pay twice, so these tools never raise for a
   failure: they return `{"error": "..."}` saying what happened and whether
   anything was paid.
+- **AutoGen**: tools use Microsoft AutoGen Core `FunctionTool`; failures return
+  `{"error": "..."}` and payment failures avoid raising to prevent retries.
 
 ## Run the examples
 

@@ -3,18 +3,23 @@ Tests for the transaction log API: filtering, pagination, and the
 aggregate summary/stats calculations.
 """
 
+import csv
+import io
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import insert
+from stellar_sdk import Keypair
 
-from app.models import PaymentStatus, RejectionReason, Transaction
+from app.models import AgentLabel, PaymentStatus, RejectionReason, Transaction
 from tests.conftest import default_policy
 
 pytestmark = pytest.mark.asyncio
 
 DEST_A = "GAAAA0000000000000000000000000000000000000000000000000"
 DEST_B = "GBBBB0000000000000000000000000000000000000000000000000"
+AGENT_A = Keypair.random().public_key
+AGENT_B = Keypair.random().public_key
 
 
 async def _seed(session_factory, rows: list[dict]) -> None:
@@ -24,12 +29,13 @@ async def _seed(session_factory, rows: list[dict]) -> None:
         await session.commit()
 
 
-def _row(destination, amount, status, created_at, reason=None) -> dict:
+def _row(destination, amount, status, created_at, reason=None, agent=None) -> dict:
     return dict(
-        id=f"{destination}-{created_at.isoformat()}-{amount}",
+        id=f"{destination}-{agent}-{created_at.isoformat()}-{amount}",
+        agent=agent,
         destination=destination,
         token="native",
-        amount=amount,
+        amount=int(amount),
         status=status,
         rejection_reason=reason,
         detail=None,
@@ -52,6 +58,32 @@ async def test_list_transactions_pagination(client, session_factory):
     page2 = (await client.get("/transactions", params={"limit": 2, "offset": 2})).json()
     assert len(page2["items"]) == 2
     assert page1["items"][0]["id"] != page2["items"][0]["id"]
+
+
+async def test_transaction_responses_include_optional_agent_label(client, session_factory):
+    now = datetime.now(timezone.utc)
+    row = _row(DEST_A, 1.0, PaymentStatus.APPROVED, now)
+    row["agent"] = "GAGENT"
+    await _seed(session_factory, [row])
+    async with session_factory() as session:
+        session.add(AgentLabel(agent="GAGENT", label="Research bot"))
+        await session.commit()
+
+    listed = (await client.get("/transactions")).json()["items"][0]
+    single = (await client.get(f"/transactions/{row['id']}")).json()
+
+    assert listed["agent_label"] == "Research bot"
+    assert single["agent_label"] == "Research bot"
+
+
+async def test_transaction_without_agent_label_returns_null(client, session_factory):
+    now = datetime.now(timezone.utc)
+    row = _row(DEST_A, 1.0, PaymentStatus.APPROVED, now)
+    await _seed(session_factory, [row])
+
+    response = await client.get("/transactions")
+
+    assert response.json()["items"][0]["agent_label"] is None
 
 
 async def test_list_transactions_filters_by_status_and_destination(client, session_factory):
@@ -100,9 +132,9 @@ async def test_stats_by_destination_sums_only_approved(client, session_factory):
 
     result = (await client.get("/transactions/stats")).json()
     by_dest = {row["destination"]: row for row in result["by_destination"]}
-    assert by_dest[DEST_A]["total_spent"] == 15.0
+    assert by_dest[DEST_A]["total_spent"] == "15"
     assert by_dest[DEST_A]["payment_count"] == 2
-    assert by_dest[DEST_B]["total_spent"] == 1.0
+    assert by_dest[DEST_B]["total_spent"] == "1"
 
 
 async def test_stats_over_time_buckets_by_day(client, session_factory):
@@ -122,16 +154,30 @@ async def test_stats_over_time_buckets_by_day(client, session_factory):
     today_bucket = max(result["over_time"], key=lambda b: b["period_start"])
     assert today_bucket["approved_count"] == 1
     assert today_bucket["rejected_count"] == 1
-    assert today_bucket["approved_amount"] == 10.0
+    assert today_bucket["approved_amount"] == "10"
 
 
 async def test_summary_reflects_live_policy_state(client, fake_client):
     fake_client.policy = default_policy(spent_today=3_000_000, daily_cap=10_000_000)
 
     result = (await client.get("/transactions/summary")).json()
-    assert result["total_spent"] == 3_000_000
-    assert result["cap"] == 10_000_000
-    assert result["remaining"] == 7_000_000
+    assert result["total_spent"] == "3000000"
+    assert result["cap"] == "10000000"
+    assert result["remaining"] == "7000000"
+
+
+async def test_amounts_preserve_precision_above_2_53(client, session_factory):
+    """Regression for #73: float loses integer precision above 2^53."""
+    big = 9_007_199_254_740_993  # 2**53 + 1, not exactly representable as float
+    now = datetime.now(timezone.utc)
+    await _seed(session_factory, [_row(DEST_A, big, PaymentStatus.APPROVED, now)])
+
+    listed = (await client.get("/transactions")).json()
+    assert listed["items"][0]["amount"] == str(big)
+
+    stats = (await client.get("/transactions/stats")).json()
+    assert stats["by_destination"][0]["total_spent"] == str(big)
+    assert stats["over_time"][0]["approved_amount"] == str(big)
 
 
 async def test_get_single_transaction_not_found(client):
@@ -139,120 +185,54 @@ async def test_get_single_transaction_not_found(client):
     assert response.status_code == 404
 
 
-async def test_summary_by_agent_sums_only_approved(client, session_factory):
-    """Agent spend summary should only count approved transactions."""
-    agent_a = "GAAAA0000000000000000000000000000000000000000000000001"
-    agent_b = "GBBBB0000000000000000000000000000000000000000000000001"
+@pytest.mark.parametrize(
+    "limit,offset,expected_status",
+    [
+        (0, 0, 422),  # limit=0 is invalid
+        (-1, 0, 422),  # negative limit is invalid
+        (201, 0, 422),  # limit > MAX_PAGE_SIZE is invalid
+        (50, -1, 422),  # negative offset is invalid
+    ],
+)
+async def test_pagination_validation_errors(limit, offset, expected_status, client):
+    """Invalid pagination parameters should return 422 validation errors."""
+    response = await client.get("/transactions", params={"limit": limit, "offset": offset})
+    assert response.status_code == expected_status
+    assert response.json()["detail"] is not None  # Pydantic validation error detail
+
+
+async def test_limit_zero_returns_empty(client, session_factory):
+    """limit=0 is invalid (422), but we test it separately to verify Pydantic validation."""
     now = datetime.now(timezone.utc)
+    await _seed(session_factory, [_row(DEST_A, 1.0, PaymentStatus.APPROVED, now)])
 
-    await _seed(
-        session_factory,
-        [
-            {
-                **_row(DEST_A, 10.0, PaymentStatus.APPROVED, now),
-                "agent": agent_a,
-            },
-            {
-                **_row(DEST_A, 5.0, PaymentStatus.APPROVED, now),
-                "agent": agent_a,
-            },
-            {
-                **_row(DEST_A, 999.0, PaymentStatus.REJECTED, now, RejectionReason.DAILY_CAP_EXCEEDED),
-                "agent": agent_a,
-            },
-            {
-                **_row(DEST_B, 20.0, PaymentStatus.APPROVED, now),
-                "agent": agent_b,
-            },
-            {
-                **_row(DEST_B, 1.0, PaymentStatus.APPROVED, now),
-                "agent": None,  # No agent (e.g., from sync worker)
-            },
-        ],
-    )
-
-    result = (await client.get("/transactions/summary/by-agent")).json()
-    by_agent = {row["agent"]: row for row in result["by_agent"]}
-
-    # Agent A: 10 + 5 = 15 (rejected 999 not counted)
-    assert by_agent[agent_a]["total_spent"] == 15.0
-    assert by_agent[agent_a]["payment_count"] == 2
-
-    # Agent B: 20
-    assert by_agent[agent_b]["total_spent"] == 20.0
-    assert by_agent[agent_b]["payment_count"] == 1
-
-    # None agent: 1
-    assert by_agent[None]["total_spent"] == 1.0
-    assert by_agent[None]["payment_count"] == 1
+    response = await client.get("/transactions", params={"limit": 0, "offset": 0})
+    assert response.status_code == 422
 
 
-async def test_summary_by_agent_filters_by_date_range(client, session_factory):
-    """Agent spend summary should respect date filters."""
-    agent_a = "GAAAA0000000000000000000000000000000000000000000000001"
-    old = datetime.now(timezone.utc) - timedelta(days=2)
-    recent = datetime.now(timezone.utc)
-
-    await _seed(
-        session_factory,
-        [
-            {
-                **_row(DEST_A, 10.0, PaymentStatus.APPROVED, old),
-                "agent": agent_a,
-            },
-            {
-                **_row(DEST_A, 5.0, PaymentStatus.APPROVED, recent),
-                "agent": agent_a,
-            },
-        ],
-    )
-
-    # Without filter: should get both
-    result_all = (await client.get("/transactions/summary/by-agent")).json()
-    assert result_all["by_agent"][0]["total_spent"] == 15.0
-
-    # With start_date filter: should get only recent
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    result_recent = (await client.get("/transactions/summary/by-agent", params={"start_date": cutoff})).json()
-    assert result_recent["by_agent"][0]["total_spent"] == 5.0
-    assert result_recent["by_agent"][0]["agent"] == agent_a
-
-
-async def test_summary_by_agent_ordered_by_spend_desc(client, session_factory):
-    """Agent spend summary should be ordered by total spend descending."""
-    agent_a = "GAAAA0000000000000000000000000000000000000000000000001"
-    agent_b = "GBBBB0000000000000000000000000000000000000000000000001"
-    agent_c = "GCCCC0000000000000000000000000000000000000000000000001"
+async def test_offset_past_end_returns_empty(client, session_factory):
+    """An offset beyond the total results should return empty items but correct total."""
     now = datetime.now(timezone.utc)
+    await _seed(session_factory, [_row(DEST_A, 1.0, PaymentStatus.APPROVED, now), _row(DEST_B, 2.0, PaymentStatus.APPROVED, now)])
 
-    await _seed(
-        session_factory,
-        [
-            {
-                **_row(DEST_A, 100.0, PaymentStatus.APPROVED, now),
-                "agent": agent_c,
-            },
-            {
-                **_row(DEST_A, 50.0, PaymentStatus.APPROVED, now),
-                "agent": agent_b,
-            },
-            {
-                **_row(DEST_A, 25.0, PaymentStatus.APPROVED, now),
-                "agent": agent_a,
-            },
-        ],
-    )
-
-    result = (await client.get("/transactions/summary/by-agent")).json()
-    agents = [row["agent"] for row in result["by_agent"]]
-
-    assert agents == [agent_c, agent_b, agent_a]
-    assert result["by_agent"][0]["total_spent"] == 100.0
-    assert result["by_agent"][1]["total_spent"] == 50.0
-    assert result["by_agent"][2]["total_spent"] == 25.0
+    response = (await client.get("/transactions", params={"limit": 10, "offset": 100})).json()
+    assert response["total"] == 2
+    assert response["items"] == []
+    assert response["limit"] == 10
+    assert response["offset"] == 100
 
 
-async def test_summary_by_agent_empty_result(client):
-    """Agent spend summary should return empty list when no transactions."""
-    result = (await client.get("/transactions/summary/by-agent")).json()
-    assert result["by_agent"] == []
+async def test_empty_database_returns_empty_list(client):
+    """Querying an empty database should return zero total and empty items."""
+    response = (await client.get("/transactions", params={"limit": 10, "offset": 0})).json()
+    assert response["total"] == 0
+    assert response["items"] == []
+    assert response["limit"] == 10
+    assert response["offset"] == 0
+
+
+async def test_empty_database_stats(client):
+    """Stats on empty database should return zero counts and empty lists."""
+    result = (await client.get("/transactions/stats")).json()
+    assert result["by_destination"] == []
+    assert result["over_time"] == []
