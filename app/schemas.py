@@ -164,8 +164,19 @@ class X402AuthorizeResponse(BaseModel):
     contract_tx_hash: str | None = Field(
         default=None, description="Tx hash of the on-chain check_and_record_spend call that recorded this spend."
     )
+    settlement_tx_hash: str | None = Field(
+        default=None, description="Tx hash of the x402 settlement transaction, once reported by the client."
+    )
     spent_today: float | None = None
     remaining_today: float | None = None
+
+
+class X402SettlementRequest(BaseModel):
+    transaction_id: str = Field(description="The approved transaction row returned by /relay/x402/authorize.")
+    settlement_tx_hash: str | None = Field(
+        default=None,
+        description="Stellar tx hash (64 hex characters) of the x402 settlement transaction reported by the facilitator.",
+    )
 
 
 # ---------------------------------------------------------------------------

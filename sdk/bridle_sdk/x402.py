@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,6 +32,7 @@ HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED"
 HEADER_PAYMENT_SIGNATURE = "PAYMENT-SIGNATURE"
 HEADER_PAYMENT_RESPONSE = "PAYMENT-RESPONSE"
 SCHEME_EXACT = "exact"
+_TX_HASH_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 _NETWORKS = {
     "Test SDF Network ; September 2015": "stellar:testnet",
@@ -63,6 +65,7 @@ class X402Payment:
     transaction_id: str  # Bridle log row
     contract_tx_hash: str | None  # on-chain check_and_record_spend
     settlement: dict | None = None  # decoded PAYMENT-RESPONSE, if the server sent one
+    settlement_tx_hash: str | None = None  # normalized settlement hash reported back to Bridle
     spent_today: float | None = None
     remaining_today: float | None = None
 
@@ -220,6 +223,17 @@ def parse_settlement(headers: Any) -> dict | None:
         return b64_json_decode(raw, HEADER_PAYMENT_RESPONSE)
     except X402Error:
         return {"unparseable": raw[:200]}
+
+
+def settlement_tx_hash(settlement: dict | None) -> str | None:
+    """The normalized Stellar transaction hash from a decoded PAYMENT-RESPONSE,
+    or None if the response is missing it or it is not a 64-character hex hash."""
+    if not isinstance(settlement, dict):
+        return None
+    value = settlement.get("transaction")
+    if not isinstance(value, str) or _TX_HASH_RE.fullmatch(value) is None:
+        return None
+    return value.lower()
 
 
 def _muxed_to_sc(muxed: stellar_xdr.MuxedAccount) -> stellar_xdr.SCAddress:

@@ -330,6 +330,7 @@ async def _log(
         detail=detail,
         contract_tx_hash=contract_tx_hash,
         payment_tx_hash=payment_tx_hash,
+        settlement_tx_hash=settlement_tx_hash,
         source="relay",
     )
     db.add(tx)

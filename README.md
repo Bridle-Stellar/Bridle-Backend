@@ -366,7 +366,7 @@ Rejected (403) — `rejection.reason` is one of `destination_not_allowlisted`,
 {"detail": {"status": "rejected", "transaction_id": "...", "rejection": {"reason": "daily_cap_exceeded", "message": "..."}}}
 ```
 
-### `POST /relay/x402/prepare` + `POST /relay/x402/authorize` — x402 payments
+### `POST /relay/x402/prepare`, `POST /relay/x402/authorize` + `POST /relay/x402/settlement` — x402 payments
 
 Used by `BridleClient.fetch()`; see [docs/X402_DESIGN.md](docs/X402_DESIGN.md).
 `prepare` runs the local pre-check and returns the unsigned
@@ -375,6 +375,15 @@ Used by `BridleClient.fetch()`; see [docs/X402_DESIGN.md](docs/X402_DESIGN.md).
 `/relay/submit` (approved, or 403 with a `rejection`), except that
 `payment_tx_hash` is null: the relay never submits the x402 transfer. The
 paid API's facilitator settles it.
+
+After settlement the client reports the facilitator's transaction hash with
+`POST /relay/x402/settlement`
+(`{"transaction_id": "...", "settlement_tx_hash": "<64 hex chars>"}`); the
+hash is format-checked, stored on the approved transaction row and shown as
+`settlement_tx_hash` in `/transactions` responses. `authorize` also accepts
+an optional `settlement_tx_hash` if the hash is already known when the spend
+is recorded. `BridleClient.fetch()` reports it automatically after a
+successful settlement.
 
 ### Transaction log (read-only, for the dashboard)
 
@@ -497,7 +506,7 @@ See `sdk/README.md` for the async variant and install instructions.
 result = client.fetch("https://api.example.com/data", max_amount=100000)
 print(result.response.json())
 if result.payment:
-    print(result.payment.contract_tx_hash, result.payment.settlement)
+    print(result.payment.contract_tx_hash, result.payment.settlement_tx_hash, result.payment.settlement)
 ```
 
 `fetch()` makes the request. If the API answers 402 with x402 v2 payment
@@ -667,7 +676,7 @@ app/
     health.py        GET /health (liveness), GET /ready (readiness)
     metrics.py       GET /metrics (Prometheus; API key required)
     relay.py         POST /relay/prepare, POST /relay/submit
-    x402.py          POST /relay/x402/prepare, POST /relay/x402/authorize
+    x402.py          POST /relay/x402/prepare, /authorize, /settlement
     transactions.py  GET /transactions, /transactions/summary, /transactions/stats
     policy.py        GET /policy, POST /policy/* (owner-only contract calls, see above)
   services/
