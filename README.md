@@ -251,6 +251,18 @@ per IP, since each call can cost an RPC round trip.
 - **Local development** can set `BRIDLE_AUTH_DISABLED=true`. The service
   logs a warning at startup, and refuses to start if `BRIDLE_ENV=production`.
 
+### Security headers
+
+- `X-Content-Type-Options: nosniff` is on every response.
+- `Cache-Control: no-store` is on every response except the API docs
+  (`/docs`, `/redoc`, `/openapi.json`), so browsers and proxies don't keep
+  policy, transaction or relay data. A route that sets its own
+  `Cache-Control` keeps it.
+
+The one exception is the plain-text `Internal Server Error` sent for an
+unhandled exception, which is produced outside the middleware and carries
+no data.
+
 ### Request IDs and logs
 
 Every response has an `X-Request-ID` header (the caller's own value is kept
@@ -577,7 +589,7 @@ and the Docker base image.
   approval signs it exactly once, tampered payment transactions are refused,
   and the API key never reaches the paid API.
 - `tests/test_security.py`, `tests/test_ready.py`, `tests/test_metrics.py`,
-  `tests/test_migrations.py` — API keys and rate limits, readiness, metrics
+  `tests/test_migrations.py` — API keys, rate limits and security headers, readiness, metrics
   labels, and migrations (including upgrading a v0.1 database).
 - `sdk/tests/test_mcp_server.py`, `test_agent_tools.py`,
   `test_integration_langchain.py`, `test_integration_crewai.py` — the agent
@@ -629,7 +641,7 @@ app/
   models.py          ORM models (Transaction, ContractEvent, SyncCursor)
   schemas.py         Pydantic request/response models (also the OpenAPI schema)
   deps.py            FastAPI dependency providers
-  security.py        API key check, rate limits, `python -m app.security new-key`
+  security.py        API key check, rate limits, security headers, `python -m app.security new-key`
   logging_config.py  JSON logs, request IDs, log redaction
   migrations.py      Runs Alembic at startup; adopts v0.1 databases
   metrics.py         Prometheus counters and histograms (no secrets in labels)
