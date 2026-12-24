@@ -30,7 +30,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from stellar_sdk.strkey import StrKey
 
@@ -92,7 +92,7 @@ async def ready(
 
 async def _run_checks(db: AsyncSession, client: SorobanContractClient, settings: Settings) -> dict[str, Any]:
     async def database() -> dict[str, Any]:
-        await db.execute(text("SELECT 1"))
+        await db.execute(select(literal(1)))
         return {"ok": True}
 
     async def rpc() -> dict[str, Any]:
