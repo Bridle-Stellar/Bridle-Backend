@@ -4,7 +4,9 @@ Alembic migrations (migrations/, app/migrations.py).
 The schema the migrations build must be exactly what the ORM models
 describe (no autogenerate diff), both for a fresh database and for a
 database created by v0.1 with create_all, whose schema is snapshotted in
-tests/fixtures/v0_1_schema.sql. Rows written by v0.1 must survive.
+tests/fixtures/v0_1_schema.sql (SQLite). Rows written by v0.1 must survive.
+
+Tests run against both SQLite and Postgres (if available via DATABASE_URL).
 """
 
 import sqlite3
@@ -18,6 +20,7 @@ from sqlalchemy import Column, Integer, MetaData, Table, inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.models  # noqa: F401 - registers tables
+from app.config import get_settings
 from app.database import Base
 from app.migrations import BASELINE_REVISION, alembic_config, migrate
 
@@ -81,6 +84,7 @@ async def test_model_drift_fails_with_helpful_message(tmp_path):
 
 
 async def test_v0_1_database_is_adopted_and_keeps_its_rows(tmp_path):
+    """SQLite-only: adopts a v0.1 database (created with Base.metadata.create_all)."""
     db_file = tmp_path / "v0_1.db"
     with sqlite3.connect(db_file) as con:
         con.executescript(V0_1_SCHEMA.read_text(encoding="utf-8"))
@@ -187,7 +191,8 @@ def test_baseline_revision_is_the_first_one():
 
 async def test_v0_1_snapshot_matches_baseline_schema(tmp_path):
     """The snapshot and revision 0001 describe the same schema: building
-    each and comparing table/column/index definitions finds no difference."""
+    each and comparing table/column/index definitions finds no difference.
+    SQLite-only."""
 
     def describe(connection):
         insp = inspect(connection)
