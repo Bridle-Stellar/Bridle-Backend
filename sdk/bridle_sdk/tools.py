@@ -19,7 +19,7 @@ from typing import Any, TypeVar
 
 import httpx
 
-from bridle_sdk.client import API_KEY_HEADER, BridleClient
+from bridle_sdk.client import API_KEY_HEADER, BridleClient, _response_json
 from bridle_sdk.exceptions import BridleRejected, BridleUpstreamError, BridleVerificationError
 from bridle_sdk.x402 import X402Error, X402PaymentFailed
 
@@ -179,12 +179,25 @@ class BridleTools:
     async def _relay_get(self, path: str, params: dict[str, Any] | None = None) -> dict:
         try:
             async with self._http() as http:
-                response = await http.get(path, params=params)
+                for attempt in range(2):
+                    try:
+                        response = await http.get(path, params=params)
+                    except httpx.TimeoutException:
+                        if attempt == 1:
+                            raise
+                        continue
+                    if response.status_code != 502 or attempt == 1:
+                        break
+        except httpx.TimeoutException as exc:
+            raise BridleToolError(f"Could not reach the Bridle relay: {type(exc).__name__}.") from exc
         except httpx.HTTPError as exc:
             raise BridleToolError(f"Could not reach the Bridle relay: {type(exc).__name__}.") from exc
         if response.status_code != 200:
             raise BridleToolError(f"Bridle relay answered {response.status_code} for {path}: {response.text[:300]}")
-        return response.json()
+        try:
+            return _response_json(response, path)
+        except BridleUpstreamError as exc:
+            raise BridleToolError(str(exc)) from exc
 
 
 def run_sync(coro: Coroutine[Any, Any, T]) -> T:

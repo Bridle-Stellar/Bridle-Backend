@@ -47,6 +47,17 @@ from bridle_sdk.x402 import FetchResult
 DEFAULT_TIMEOUT_SECONDS = 10.0
 
 
+def _response_json(response: httpx.Response, endpoint: str) -> dict:
+    try:
+        return response.json()
+    except ValueError as exc:
+        content_type = response.headers.get("content-type", "unknown")
+        raise BridleUpstreamError(
+            f"Bridle relay returned invalid JSON from {endpoint} (HTTP {response.status_code}, Content-Type: {content_type}); "
+            "expected a complete JSON response."
+        ) from exc
+
+
 @dataclass
 class PaymentResult:
     """An approved payment, as reported by the relay's /relay/submit."""
@@ -358,7 +369,7 @@ class BridleClient:
             BridleClient._raise_rejection(response)
         if response.status_code >= 400:
             raise BridleUpstreamError(f"Bridle relay returned {response.status_code} from {response.request.url.path}: {response.text}")
-        return response.json()
+        return _response_json(response, response.request.url.path)
 
     @staticmethod
     def _x402_result(paid: httpx.Response, requirement: dict, approval: dict) -> FetchResult:
@@ -418,7 +429,7 @@ class BridleClient:
             _BaseBridleClient._raise_rejection(response)
         if response.status_code >= 400:
             raise BridleUpstreamError(f"Bridle relay returned {response.status_code} from /relay/prepare: {response.text}")
-        return response.json()
+        return _response_json(response, "/relay/prepare")
 
     @staticmethod
     def _handle_submit(response: httpx.Response) -> PaymentResult:
@@ -428,7 +439,7 @@ class BridleClient:
         if response.status_code >= 400:
             raise BridleUpstreamError(f"Bridle relay returned {response.status_code} from /relay/submit: {response.text}")
 
-        data = response.json()
+        data = _response_json(response, "/relay/submit")
         return PaymentResult(
             status=data["status"],
             transaction_id=data["transaction_id"],
@@ -443,7 +454,7 @@ class BridleClient:
 
     @staticmethod
     def _raise_rejection(response: httpx.Response) -> None:
-        body = response.json().get("detail", {})
+        body = _response_json(response, response.request.url.path).get("detail", {})
         rejection = body.get("rejection") or {}
         raise BridleRejected(
             reason=rejection.get("reason", "unknown"),

@@ -18,6 +18,7 @@ if int(metadata.version("mcp").split(".")[0]) < 2:
     pytest.skip("bridle-mcp needs mcp 2.x; this environment has 1.x (crewai pins it)", allow_module_level=True)
 
 from mcp import Client  # noqa: E402
+from mcp_schema_snapshot import SNAPSHOT_PATH, collect_tool_schemas  # noqa: E402
 from tool_fakes import RELAY, FakeBridle, Relay  # noqa: E402
 
 from bridle_sdk import BridleRejected, BridleVerificationError, PaymentResult, X402PaymentFailed  # noqa: E402
@@ -62,6 +63,11 @@ async def test_payment_tools_are_opt_in_and_marked_as_spending():
     for name in PAY_TOOLS:
         a = tools[name].annotations
         assert a.read_only_hint is False and a.destructive_hint is True and a.idempotent_hint is False
+
+
+async def test_tool_schemas_match_snapshot():
+    expected = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+    assert await collect_tool_schemas() == expected
 
 
 async def test_no_tool_takes_a_secret_or_a_policy_override():
