@@ -15,6 +15,9 @@ pip install --require-hashes -r requirements-dev.lock  # app + test/lint tools, 
 pip install --no-deps -e sdk/                         # the client SDK, used by the tests
 ```
 
+The repository `Makefile` wraps these commands: `make install`, then
+`make lint`, `make type-check`, `make test` and `make run`.
+
 You don't need a Stellar account, a deployed contract, or a `.env` to run
 the tests. To run the backend against testnet, see the README's "Setup"
 and [docs/INTEGRATION_TESTING.md](docs/INTEGRATION_TESTING.md).
@@ -31,12 +34,30 @@ mypy                  # config in mypy.ini
 pytest --cov          # fails below the floor in .coveragerc
 ```
 
+To run the first three on every commit instead of remembering them, install
+[pre-commit](https://pre-commit.com) and the hooks:
+
+```bash
+pip install pre-commit      # or: pipx install pre-commit
+pre-commit install
+pre-commit run --all-files  # once, to check the current tree
+```
+
+`.pre-commit-config.yaml` mirrors the CI commands: `ruff check --fix`,
+`ruff format` and `mypy`. The hooks use `language: system`, so they run the
+ruff and mypy installed from `requirements-dev.lock` (see Setup) rather than
+downloading their own copies. Tests are not hooked; keep running
+`pytest --cov` yourself before pushing.
+
 The SDK must keep working without the server's dependencies. Its own tests
 are in `sdk/tests/` and must not import `app`. To run them the way CI does:
 
 ```bash
 cd sdk && pip install ".[test]" && python -m pytest tests
 ```
+
+To add a new agent-framework adapter under `sdk/bridle_sdk/integrations/`,
+see [docs/NEW_INTEGRATION.md](docs/NEW_INTEGRATION.md).
 
 The unit tests never touch a network. If your change touches how this
 backend talks to the chain (the relay flow, the decoders, the write
@@ -117,6 +138,12 @@ an issue first. Docs fixes and typos can go straight to a PR.
   transaction hash you didn't actually create or observe.
 - CI must be green. A maintainer reviews every PR; changes to the relay
   flow, signing, or the decoders need extra review time.
+
+## Releases
+
+Releases are manual and require maintainer approval. See
+[docs/RELEASING.md](docs/RELEASING.md) for the full Backend and `bridle-sdk`
+release checklist, including TestPyPI dry-run instructions.
 
 ## Security issues
 

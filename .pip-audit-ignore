@@ -1,0 +1,17 @@
+# pip-audit exceptions for this repository.
+#
+# Read by .github/workflows/audit.yml, which turns every ID listed here into
+# `--ignore-vuln <ID>` for both lock files. Keeping them in a file makes each
+# exception reviewable in a PR instead of buried in a workflow line.
+#
+# Format: one vulnerability ID per line (GHSA-, CVE- or PYSEC-), then a comment
+# saying which package and version it affects, why it is accepted, and when it
+# can be dropped. Blank lines and lines starting with "#" are ignored.
+#
+# Fix or upgrade first; ignore only when no fixed release exists yet.
+#
+# Example of the accepted shape (as a comment, so it is not applied):
+#   # GHSA-xxxx-xxxx-xxxx  # somepkg 1.2.3; no fixed release supports Python 3.11,
+#   #                      # revisit when somepkg 1.2.4 ships (issue #123).
+#
+# No exceptions are currently in place.

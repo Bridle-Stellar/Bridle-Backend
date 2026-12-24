@@ -21,15 +21,22 @@ contract is covered in Bridle-Contract.
 cp .env.example .env      # fill in the values above
 python -m app.security new-key   # or: docker run --rm bridle-backend python -m app.security new-key
 docker build -t bridle-backend .
-docker run -d --name bridle --env-file .env -p 8000:8000 -v bridle-data:/data bridle-backend
+docker run -d --name bridle --read-only --tmpfs /tmp --env-file .env -p 8000:8000 -v bridle-data:/data bridle-backend
 curl -s localhost:8000/ready
 ```
 
 The image:
 
+- is built and smoke-tested in CI on every PR (the `docker` job builds it,
+  starts it against a stub Soroban RPC and checks `/health` and `/ready`);
 - installs `requirements.lock` with `--require-hashes`;
-- runs as an unprivileged user (uid 10001), never root;
-- keeps the SQLite database at `/data/bridle.db` (mount a volume on `/data`);
+- runs as an unprivileged user (uid/gid 10001), never root;
+- supports a read-only root filesystem (`--read-only` / `read_only: true`);
+  the only writable paths are explicit:
+  - `/data`: persistent volume for the SQLite database (`/data/bridle.db`).
+    Mount a volume or bind mount writable by uid/gid 10001.
+  - `/tmp`: ephemeral tmpfs for SQLite temp files and library scratch
+    space. Mount a writable tmpfs there, e.g. `--tmpfs /tmp`.
 - defaults to `BRIDLE_ENV=production`, so `BRIDLE_AUTH_DISABLED=true` is
   refused at startup;
 - has a `HEALTHCHECK` on `GET /health` (liveness). It deliberately does not
@@ -38,19 +45,47 @@ The image:
 - applies database migrations at startup (`DB_AUTO_MIGRATE=true`).
 
 For local use, `docker compose up --build` does the same with
-`BRIDLE_ENV=development`, publishes the port on 127.0.0.1 only, and keeps
-data in the `bridle-data` volume.
+`BRIDLE_ENV=development`, publishes the port on 127.0.0.1 only, keeps
+data in the `bridle-data` volume, and runs the container with
+`read_only: true`, a `/tmp` tmpfs, and user `10001:10001`.
+
+## Software bills of materials
+
+When a GitHub release is published, CI generates CycloneDX 1.6 JSON SBOMs
+for the backend Docker image dependencies and the SDK's installed dependency
+environment. The release includes:
+
+- `bridle-backend-<tag>.cdx.json`
+- `bridle-sdk-<tag>.cdx.json`
+
+The backend SBOM is generated from `requirements.lock`, the exact
+hash-pinned dependency set installed by the Dockerfile. The SDK SBOM is
+generated after installing the SDK into an isolated Python environment.
+
+## Run on Kubernetes
+
+Example Kubernetes manifests (Deployment, Service, ConfigMap, Secret) with
+health and readiness probes correctly wired to `/health` and `/ready` are
+provided in `k8s/example-deployment.yaml` and `k8s/example-service.yaml`.
+
+**These examples are not production-hardened** and are meant for development
+and testing only. See `k8s/README.md` for details on customization, scaling,
+persistent data, monitoring, and production hardening.
 
 ## Production settings
+
+For the full list of environment variables with types, defaults, and examples,
+see [CONFIGURATION.md](CONFIGURATION.md).
 
 | Setting | Recommendation |
 |---|---|
 | `BRIDLE_ENV` | `production` (the image's default) |
 | `BRIDLE_API_KEYS` | One digest per client, so you can revoke one without the others. Never the keys themselves. |
-| `CORS_ALLOW_ORIGINS` | Your dashboard's exact origin, not `*` |
+| `CORS_ALLOW_ORIGINS` | Your dashboard's exact origin(s), comma-separated. Empty by default; `*` is refused in `production` and cannot be combined with `CORS_ALLOW_CREDENTIALS=true`. |
 | `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` | Defaults are 120 and 60 per minute. Size the per-key limit to your agent's real payment rate. |
 | `LOG_FORMAT` | `json` (the default), for your log pipeline |
 | `FORWARDED_ALLOW_IPS` | Your reverse proxy's address (read by uvicorn), so client IPs and per-IP limits are real |
+| `DATABASE_URL` | SQLite (default) for single instance; Postgres for multi-instance scaling |
 | `DB_AUTO_MIGRATE` | `true` for a single instance; `false` plus a migrate step if several processes share a database |
 
 ### Behind a reverse proxy
@@ -75,9 +110,19 @@ and Postgres. None of these exist yet; they are tracked as open issues.
 
 ### Postgres
 
-`DATABASE_URL` accepts any SQLAlchemy async URL, but the Postgres driver
-(`asyncpg`) is not in `requirements.txt`, and the migrations have only been
-run against SQLite in CI. Treat Postgres as untested until both change.
+Tested with PostgreSQL 14, 15, and 16. To use Postgres:
+
+1. Install the driver: `pip install -r requirements.lock` (includes `asyncpg`)
+   or locally: `pip install asyncpg`.
+2. Point `DATABASE_URL` to your Postgres instance:
+   ```
+   DATABASE_URL=postgresql+asyncpg://user:password@host:5432/bridle
+   ```
+3. Run migrations as usual; the app handles both SQLite and Postgres
+   automatically (batch mode for SQLite, native ALTER for Postgres).
+
+Scaling to multiple processes requires Postgres plus a shared rate-limit
+store and a single sync-worker leader (open issues).
 
 ## Database migrations
 
@@ -119,15 +164,26 @@ scrape_configs:
       - targets: ["bridle.internal:8000"]
 ```
 
-Worth alerting on: `/ready` failing, a rising rate of
-`bridle_spend_decisions_total{reason="upstream_error"}`, RPC p95 latency
-near `REQUEST_TIMEOUT_SECONDS`, and the relayer account's XLM balance.
+Example alert rules are in [`ops/alerts.yml`](../ops/alerts.yml). Validate them
+with `promtool check rules ops/alerts.yml`, then load them in Prometheus via
+`rule_files`.
 
-A starter Grafana dashboard is provided at `docs/grafana-dashboard.json`.
-See [docs/GRAFANA_DASHBOARD.md](GRAFANA_DASHBOARD.md) for import
-instructions, a panel reference, and suggested alert rules.
+| Alert | Metric | Fires when |
+|---|---|---|
+| `BridleHttp5xxErrors` | `bridle_http_requests_total` | A route returns 5xx at a sustained rate for 5m |
+| `BridleHttpLatencyHigh` | `bridle_http_request_duration_seconds` | p95 latency per route is above 5s for 10m |
+| `BridleSpendUpstreamErrors` | `bridle_spend_decisions_total` | Payments are rejected with `reason="upstream_error"` for 5m |
+| `BridleRpcErrors` | `bridle_rpc_errors_total` | An RPC method raises at a sustained rate for 5m |
+| `BridleRpcLatencyHigh` | `bridle_rpc_request_duration_seconds` | p95 latency per RPC method is above 5s for 10m |
 
-## Backing up SQLite
+Adjust the 5s latency thresholds to your `REQUEST_TIMEOUT_SECONDS` (default
+8 s). Also worth alerting on: `/ready` failing, and the relayer account's XLM
+balance (neither has a metric here yet).
+
+For the full metrics reference, PromQL examples, and starter Prometheus alert
+rules, see [`docs/MONITORING.md`](MONITORING.md).
+
+## Backing up the database
 
 **What the database holds.** It is a log and cache: payment attempts,
 raw contract events and the sync cursor. The contract on-chain is the
@@ -136,7 +192,9 @@ loses funds or policy. It does lose the history the dashboard shows, and
 the sync worker can only backfill events the RPC provider still retains,
 which is a limited window.
 
-**Do not copy the file while the app is running.** A plain `cp` can catch
+### SQLite
+
+Do not copy the file while the app is running. A plain `cp` can catch
 it mid-write. Use SQLite's online backup instead, which is safe while the
 app writes:
 
@@ -159,3 +217,9 @@ at startup. Check with `GET /ready` and `GET /transactions`.
 
 **Test your restores.** Opening a backup and running
 `PRAGMA integrity_check;` should print `ok`.
+
+### PostgreSQL
+
+Use your platform's native Postgres backup tools (e.g. `pg_dump`,
+AWS RDS snapshots, etc.). Migrations run on startup, so a point-in-time
+restore will reach the current schema automatically.

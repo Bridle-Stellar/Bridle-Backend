@@ -1,0 +1,64 @@
+name: Trivy Docker Image Scan
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - requirements.lock
+      - app/**
+      - migrations/**
+      - alembic.ini
+  pull_request:
+    paths:
+      - Dockerfile
+      - requirements.lock
+      - app/**
+      - migrations/**
+      - alembic.ini
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  trivy-scan:
+    name: Trivy vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t bridle-backend:scan .
+
+      - name: Run Trivy scan
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: bridle-backend:scan
+          format: sarif
+          output: trivy-results.sarif
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+
+      - name: Run Trivy scan (table format for logs)
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: bridle-backend:scan
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      - name: Upload Trivy results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-container-scan
+
+      - name: Upload scan report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-scan-report
+          path: trivy-results.sarif
+          retention-days: 90

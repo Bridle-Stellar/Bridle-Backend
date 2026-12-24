@@ -8,6 +8,7 @@ repo's stated non-goals — see README "Tuning the sync worker" for how to
 adjust the interval.
 """
 
+
 from __future__ import annotations
 
 import asyncio
@@ -97,14 +98,35 @@ class SyncWorker:
 
 
 async def _ingest_event(db, event: RawContractEvent) -> None:
+    existing = await db.scalar(
+        select(ContractEvent).where(
+            ContractEvent.tx_hash == event.tx_hash,
+            ContractEvent.ledger == event.ledger,
+            ContractEvent.event_type == event.event_type,
+            ContractEvent.topic == event.topic,
+        )
+    )
+    if existing is not None:
+        return
+
     db.add(
         ContractEvent(
+            tx_hash=event.tx_hash,
             ledger=event.ledger,
             event_type=event.event_type,
             topic=event.topic,
             data=json.dumps(event.data),
         )
     )
+    if exists is None:
+        db.add(
+            ContractEvent(
+                ledger=event.ledger,
+                event_type=event.event_type,
+                topic=event.topic,
+                data=serialized_data,
+            )
+        )
 
     if event.event_type in (EVENT_SPEND_APPROVED, EVENT_SPEND_REJECTED):
         await _ingest_spend_event(db, event)
@@ -133,9 +155,9 @@ async def _ingest_spend_event(db, event: RawContractEvent) -> None:
         return
 
     topics = event.topic.split(".")  # event_name.agent.destination, per soroban_client._decode_topic
-    if len(topics) != 3:
-        raise SorobanCallError(f"{event.event_type} should have 3 topics, got {event.topic!r}")
-    _, agent, destination = topics
+    if len(topics) < 3:
+        raise SorobanCallError(f"{event.event_type} should have at least 3 topics, got {event.topic!r}")
+    _, agent, destination = topics[:3]
 
     approved = event.event_type == EVENT_SPEND_APPROVED
     if approved:
@@ -147,10 +169,11 @@ async def _ingest_spend_event(db, event: RawContractEvent) -> None:
 
     db.add(
         Transaction(
+            id=event.tx_hash,  # Use contract_tx_hash as idempotency key for deduplication
             agent=agent,
             destination=destination,
             token=event.data["token"],
-            amount=float(event.data["amount"]),
+            amount=int(event.data["amount"]),
             status=PaymentStatus.APPROVED if approved else PaymentStatus.REJECTED,
             rejection_reason=reason,
             detail=detail,
