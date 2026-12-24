@@ -97,8 +97,20 @@ class SyncWorker:
 
 
 async def _ingest_event(db, event: RawContractEvent) -> None:
+    existing = await db.scalar(
+        select(ContractEvent).where(
+            ContractEvent.tx_hash == event.tx_hash,
+            ContractEvent.ledger == event.ledger,
+            ContractEvent.event_type == event.event_type,
+            ContractEvent.topic == event.topic,
+        )
+    )
+    if existing is not None:
+        return
+
     db.add(
         ContractEvent(
+            tx_hash=event.tx_hash,
             ledger=event.ledger,
             event_type=event.event_type,
             topic=event.topic,
