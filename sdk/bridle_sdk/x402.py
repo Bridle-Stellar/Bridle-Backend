@@ -26,6 +26,7 @@ from stellar_sdk import xdr as stellar_xdr
 from stellar_sdk.auth import authorize_entry
 
 from bridle_sdk.exceptions import BridleVerificationError
+from bridle_sdk.models import X402Payment
 
 X402_VERSION = 2
 HEADER_PAYMENT_REQUIRED = "PAYMENT-REQUIRED"

@@ -48,6 +48,23 @@ returns an exact `Decimal`. These helpers reject floats, non-positive values,
 and amounts that cannot be represented at seven decimal places. `pay()`
 continues to accept integer stroops or their integer string representation.
 
+### Typed responses
+
+Payment responses are Pydantic models. Attribute access remains the
+backwards-compatible API, while `model_dump()`, `model_validate()`, and static
+type checking provide typed access and validation:
+
+```python
+result = client.pay(destination="GDESTINATION...", amount="1000000")
+print(result.status, result.transaction_id)
+print(result.model_dump())  # JSON-serialisable dictionary
+```
+
+Existing code that reads attributes on `PaymentResult` or `X402Payment` does
+not need to change. Unknown fields in relay responses are ignored for forward
+compatibility. The package includes `py.typed`, and Pydantic validates response
+field types before the SDK exposes them.
+
 ### The relay doesn't get to choose what you sign
 
 Before signing, the SDK decodes both authorization entries the relay
@@ -247,3 +264,24 @@ payment goes through the same on-chain check and verify-before-signing as
 `read_only_hint=False`), but the MCP spec calls annotations hints, so do
 not rely on a host to ask before calling them. A rejection comes back as a
 tool error with the contract's reason.
+
+## Microsoft AutoGen
+
+The optional integration uses the current Microsoft AutoGen Core
+`FunctionTool` API (`autogen-core>=0.4,<1`):
+
+```bash
+pip install "bridle-sdk[autogen]"
+```
+
+```python
+from bridle_sdk.integrations.autogen import bridle_tools
+
+tools = bridle_tools(client)  # policy tools + pay + fetch_paid_url
+read_only_tools = bridle_tools(client, payments=False)
+```
+
+The module guards the optional import; importing it without `autogen-core`
+only raises `ImportError` when `bridle_tools()` is called. Bridle failures are
+returned as JSON `{"error": "..."}` values, and payment failures avoid
+raising so AutoGen does not automatically retry an uncertain payment.

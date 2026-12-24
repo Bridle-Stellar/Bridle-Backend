@@ -42,6 +42,7 @@ from stellar_sdk.auth import authorize_entry
 
 from bridle_sdk import x402
 from bridle_sdk.exceptions import BridleAuthError, BridleRateLimited, BridleRejected, BridleUpstreamError, BridleVerificationError
+from bridle_sdk.models import PaymentResult
 from bridle_sdk.x402 import FetchResult
 
 DEFAULT_TIMEOUT_SECONDS = 10.0

@@ -1,3 +1,4 @@
+from bridle_sdk.client import BridleClient
 """
 Python client SDK for Bridle: route an AI agent's payments through a relay
 that checks each one against an on-chain spending policy.
@@ -9,7 +10,8 @@ API that may demand an x402 payment. A policy denial raises
 
 from bridle_sdk.client import BridleClient, PaymentResult
 from bridle_sdk.exceptions import BridleAuthError, BridleRateLimited, BridleRejected, BridleUpstreamError, BridleVerificationError
-from bridle_sdk.x402 import FetchResult, X402Error, X402Payment, X402PaymentFailed
+from bridle_sdk.models import PaymentResult, X402Payment
+from bridle_sdk.x402 import FetchResult, X402Error, X402PaymentFailed
 
 __all__ = [
     "BridleAsyncClient",
