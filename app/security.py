@@ -1,5 +1,5 @@
 """
-API key authentication and rate limiting.
+API key authentication, rate limiting and response security headers.
 
 Authentication: protected routes (/relay/*, /transactions/*) require an
 `X-API-Key` header. The service holds only SHA-256 digests of valid keys
@@ -31,10 +31,10 @@ import math
 import secrets
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import APIKeyHeader
 
 from app.config import Settings
@@ -180,6 +180,21 @@ async def require_api_key(
             logger.warning("Rate limit exceeded", extra={"scope": "api_key"})
             raise _too_many(retry_after, "API key")
     return kid
+
+
+# -- response headers ---------------------------------------------------------------
+
+# The API docs hold no caller data. Everything else, including routes added
+# later, is no-store unless the route sets its own Cache-Control.
+_CACHEABLE_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+
+
+async def security_headers_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.url.path not in _CACHEABLE_PATHS:
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 def log_startup_security_warnings(settings: Settings) -> None:
