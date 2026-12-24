@@ -138,9 +138,9 @@ async def spend_summary(
 )
 async def stats(
     db: AsyncSession = Depends(get_db),
-    start_date: datetime | None = Query(default=None),
-    end_date: datetime | None = Query(default=None),
-    bucket: str = Query(default="day", pattern="^(hour|day)$", description="Time bucket granularity."),
+    start_date: datetime | None = Query(default=None, description="Inclusive lower bound on created_at (ISO 8601).", examples=["2026-10-08T00:00:00Z"]),
+    end_date: datetime | None = Query(default=None, description="Exclusive upper bound on created_at (ISO 8601).", examples=["2026-10-09T00:00:00Z"]),
+    bucket: str = Query(default="day", pattern="^(hour|day)$", description="Time bucket granularity (`hour` or `day`).", examples=["day"]),
 ) -> StatsResponse:
     filters = _build_filters(None, None, start_date, end_date)
 
@@ -209,9 +209,13 @@ async def export_transactions(
     "/{transaction_id}",
     response_model=TransactionOut,
     summary="Get a single transaction",
+    description="Fetches a single logged payment attempt by its transaction ID.",
     responses={404: {"description": "No transaction with that ID."}},
 )
-async def get_transaction(transaction_id: str, db: AsyncSession = Depends(get_db)) -> TransactionOut:
+async def get_transaction(
+    transaction_id: str = Path(description="Transaction log identifier.", examples=["tx_01J9Z8K7M6N5P4Q3R2S1T0V9WX"]),
+    db: AsyncSession = Depends(get_db),
+) -> TransactionOut:
     tx = await db.get(Transaction, transaction_id)
     if tx is None:
         raise HTTPException(status_code=404, detail="Transaction not found")

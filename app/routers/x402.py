@@ -98,8 +98,16 @@ def _normalize_settlement_tx_hash(value: str | None) -> str | None:
 @router.post(
     "/prepare",
     response_model=X402Prepared,
-    responses={403: {"description": "Rejected by the local pre-check.", "model": RelayPaymentResponse}},
+    responses={
+        400: {"description": "Invalid amount or non-contract asset address."},
+        403: {"description": "Rejected by the local pre-check.", "model": RelayPaymentResponse},
+        502: {"description": "Soroban RPC failed while preparing x402 entries."},
+    },
     summary="Pre-check an x402 payment and prepare what the agent signs",
+    description=(
+        "Runs the local policy pre-check and prepares both the unsigned check_and_record_spend "
+        "authorization entry and the unsigned x402 payment transaction for the agent to inspect and sign."
+    ),
 )
 async def prepare_x402(
     payload: X402PrepareRequest,
@@ -169,7 +177,10 @@ async def prepare_x402(
 @router.post(
     "/authorize",
     response_model=X402AuthorizeResponse,
-    responses={403: {"description": "Rejected by policy (pre-check or the contract).", "model": RelayPaymentResponse}},
+    responses={
+        400: {"description": "Invalid amount, asset, XDR, or authorization mismatch."},
+        403: {"description": "Rejected by policy (pre-check or the contract).", "model": RelayPaymentResponse},
+    },
     summary="Check and record an x402 payment on-chain",
     description=(
         "Submits the agent-signed check_and_record_spend. On approval the spend is recorded on-chain and the agent may "
