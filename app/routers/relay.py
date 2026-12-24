@@ -22,8 +22,7 @@ Payment Required (which would mean "no payment was attempted yet").
 
 from __future__ import annotations
 
-import hashlib
-import json
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -99,6 +98,20 @@ async def prepare_payment(
     amount = _parse_amount(payload.amount)
     token_contract_id = resolve_token_contract_id(payload.token, settings.network_passphrase)
 
+    # Check for existing transaction with same idempotency key
+    if payload.idempotency_key:
+        existing = await db.get(Transaction, payload.idempotency_key)
+        if existing:
+            # Return the existing transaction details without re-processing
+            raise _rejection(
+                existing.id,
+                existing.rejection_reason,
+                existing.detail,
+                existing.destination,
+                str(int(existing.amount)),
+                existing.token,
+            )
+
     policy = await cache.get()
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
@@ -113,12 +126,28 @@ async def prepare_payment(
             )
         raise exc
 
-    try:
+    async def _prepare_entries():
         spend_auth = await client.prepare_check_and_record_spend(payload.agent_public_key, payload.destination, token_contract_id, amount)
         transfer_auth = await client.prepare_transfer(payload.agent_public_key, payload.destination, token_contract_id, amount)
+        return spend_auth, transfer_auth
+
+    try:
+        spend_auth, transfer_auth = await asyncio.wait_for(_prepare_entries(), timeout=settings.request_timeout_seconds)
+    except TimeoutError as exc:
+        logger.warning("Timed out preparing authorization entries after %ss", settings.request_timeout_seconds)
+        raise _upstream_failure(
+            504,
+            "relay_rpc_timeout",
+            f"Timed out preparing the payment after {settings.request_timeout_seconds:g}s; nothing was signed or "
+            "recorded. Check Soroban RPC health and retry in a few seconds.",
+        ) from exc
     except SorobanCallError as exc:
         logger.exception("Failed to prepare authorization entries")
-        raise HTTPException(status_code=502, detail=f"Could not prepare payment: {exc}") from exc
+        raise _upstream_failure(
+            502,
+            "relay_simulation_failed",
+            f"Could not prepare payment: {exc}. Nothing was signed or recorded; check Soroban RPC health and retry.",
+        ) from exc
 
     response = PreparedPayment(
         destination=payload.destination,
@@ -179,7 +208,15 @@ async def submit_payment(
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
         tx = await _log(
-            db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message
+            db,
+            payload.agent_public_key,
+            payload.destination,
+            payload.token,
+            amount,
+            PaymentStatus.REJECTED,
+            reason,
+            precheck.message,
+            idempotency_key=payload.idempotency_key,
         )
         exc = _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
         if idem_key:
@@ -189,7 +226,18 @@ async def submit_payment(
         raise exc
 
     try:
-        authorization = await client.submit_check_and_record_spend(payload.spend_auth_entry_xdr)
+        authorization = await asyncio.wait_for(
+            client.submit_check_and_record_spend(payload.spend_auth_entry_xdr),
+            timeout=settings.request_timeout_seconds,
+        )
+    except TimeoutError as exc:
+        logger.warning("check_and_record_spend submission timed out after %ss", settings.request_timeout_seconds)
+        raise _upstream_failure(
+            504,
+            "relay_rpc_timeout",
+            f"Timed out submitting the payment after {settings.request_timeout_seconds:g}s; no spend was recorded. "
+            "Check Soroban RPC health and retry in a few seconds.",
+        ) from exc
     except SorobanCallError as exc:
         logger.exception("check_and_record_spend submission failed")
         tx = await _log(
@@ -201,6 +249,7 @@ async def submit_payment(
             PaymentStatus.REJECTED,
             RejectionReason.UPSTREAM_ERROR,
             "Could not reach the policy contract.",
+            idempotency_key=payload.idempotency_key,
         )
         raise _rejection(
             tx.id,
@@ -224,6 +273,7 @@ async def submit_payment(
             RejectionReason.CHAIN_AUTHORIZATION_DENIED,
             authorization.reason or "Denied by on-chain policy check.",
             contract_tx_hash=authorization.tx_hash or None,
+            idempotency_key=payload.idempotency_key,
         )
         rejection_exc = _rejection(
             tx.id, RejectionReason.CHAIN_AUTHORIZATION_DENIED, authorization.reason, payload.destination, payload.amount, payload.token
@@ -241,8 +291,11 @@ async def submit_payment(
         raise rejection_exc
 
     try:
-        payment_hash = await client.submit_transfer(payload.transfer_auth_entry_xdr)
-    except SorobanCallError as exc:
+        payment_hash = await asyncio.wait_for(
+            client.submit_transfer(payload.transfer_auth_entry_xdr),
+            timeout=settings.request_timeout_seconds,
+        )
+    except (SorobanCallError, TimeoutError) as exc:
         # The spend was already authorized and recorded on-chain; delivery
         # failed afterward. This is not a policy rejection — log it as
         # approved-but-undelivered so it's visible for manual follow-up.
@@ -257,12 +310,15 @@ async def submit_payment(
             None,
             f"Authorized on-chain (tx {authorization.tx_hash}) but delivery failed: {exc}",
             contract_tx_hash=authorization.tx_hash,
+            idempotency_key=payload.idempotency_key,
         )
         raise HTTPException(
             status_code=502,
             detail={
+                "error": "relay_delivery_failed",
                 "transaction_id": tx.id,
-                "message": "Payment was authorized on-chain but could not be delivered. See transaction log for details.",
+                "message": "Payment was authorized on-chain but could not be delivered. Check the transaction log "
+                "and Soroban RPC health before retrying; do not retry blindly.",
             },
         ) from exc
 
@@ -277,6 +333,7 @@ async def submit_payment(
         None,
         contract_tx_hash=authorization.tx_hash,
         payment_tx_hash=payment_hash,
+        idempotency_key=payload.idempotency_key,
     )
     response = RelayPaymentResponse(
         status=PaymentStatus.APPROVED,
@@ -354,17 +411,20 @@ async def _log(
     *,
     contract_tx_hash: str | None = None,
     payment_tx_hash: str | None = None,
+    idempotency_key: str | None = None,
 ) -> Transaction:
     tx = Transaction(
+        id=idempotency_key,
         agent=agent,
         destination=destination,
         token=token,
-        amount=float(amount),
+        amount=int(amount),
         status=status,
         rejection_reason=reason,
         detail=detail,
         contract_tx_hash=contract_tx_hash,
         payment_tx_hash=payment_tx_hash,
+        settlement_tx_hash=settlement_tx_hash,
         source="relay",
     )
     db.add(tx)
@@ -372,6 +432,11 @@ async def _log(
     await db.refresh(tx)
     record_spend_decision(status.value, reason.value if reason else None)
     return tx
+
+
+def _upstream_failure(status_code: int, error: str, message: str) -> HTTPException:
+    """A clear, structured failure for a relay/RPC error that wrote no row."""
+    return HTTPException(status_code=status_code, detail={"error": error, "message": message})
 
 
 def _rejection(

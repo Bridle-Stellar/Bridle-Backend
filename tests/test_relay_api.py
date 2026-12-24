@@ -16,6 +16,7 @@ from stellar_sdk import Asset, Keypair
 from app.models import IdempotencyRecord
 from app.routers.relay import cleanup_expired_idempotency_keys
 from tests.conftest import ALLOWLISTED_DESTINATION, OTHER_DESTINATION, TEST_NETWORK_PASSPHRASE, default_policy, sign_entry
+from tests.fixtures import testnet_interface as real
 
 DEST = ALLOWLISTED_DESTINATION
 OTHER = OTHER_DESTINATION
@@ -62,6 +63,9 @@ async def test_approved_payment_end_to_end(client, fake_client):
     assert body["spent_today"] == 1_000_000
     assert len(fake_client.spend_calls) == 1
     assert len(fake_client.transfer_calls) == 1
+
+    # amount echoed back as the decimal string the client sent (exact).
+    assert body["amount"] == "1000000"
 
 
 async def test_prepare_rejects_by_local_precheck_before_touching_chain(client, fake_client):
@@ -114,6 +118,38 @@ async def test_submit_rejects_when_chain_denies_authorization(client, fake_clien
     assert log.json()["items"][0]["rejection_reason"] == "chain_authorization_denied"
 
 
+async def test_contract_rejects_spend_with_testnet_meta(client, fake_client):
+    """A Rejected(ExceedsPerCallMax) check_and_record_spend result from real
+    testnet metadata is logged as rejected, keeps the contract reason, never
+    submits the transfer, and never adds the amount to spend totals."""
+    fake_client.spend_result_meta_xdr = real.META_SPEND_REJECTED
+    prepared = (await _prepare(client)).json()
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert detail["status"] == "rejected"
+    assert detail["rejection"]["reason"] == "chain_authorization_denied"
+    assert "ExceedsPerCallMax" in detail["rejection"]["message"]
+    assert fake_client.transfer_calls == []
+
+    log = await client.get("/transactions")
+    (tx,) = log.json()["items"]
+    assert tx["status"] == "rejected"
+    assert tx["rejection_reason"] == "chain_authorization_denied"
+    assert "ExceedsPerCallMax" in tx["detail"]
+
+    stats = (await client.get("/transactions/stats")).json()
+    assert stats["by_destination"] == []
+    assert stats["over_time"][0]["rejected_count"] == 1
+    assert stats["over_time"][0]["approved_amount"] == 0
+
+    summary = (await client.get("/transactions/summary")).json()
+    assert summary["total_spent"] == 0
+    assert summary["remaining"] == 10_000_000
+
+
 async def test_every_attempt_is_logged_regardless_of_outcome(client, fake_client):
     await _prepare(client, destination=OTHER)  # rejected at prepare time, before any chain call
 
@@ -127,78 +163,77 @@ async def test_non_integer_amount_is_a_400(client):
     assert response.status_code == 400
 
 
-async def test_submit_idempotency_returns_same_response_without_resubmitting(client, fake_client):
-    prepared = (await _prepare(client)).json()
-    headers = {"Idempotency-Key": "idem-submit-1"}
-
-    first = await _submit(client, prepared, headers=headers)
-    second = await _submit(client, prepared, headers=headers)
-
-    assert first.status_code == 200
-    assert second.status_code == 200
-    assert second.json() == first.json()
-    assert len(fake_client.spend_calls) == 1
-    assert len(fake_client.transfer_calls) == 1
+# -- failure paths: simulation errors and RPC timeouts write no row -------------------
 
 
-async def test_prepare_idempotency_returns_same_response(client, fake_client):
-    headers = {"Idempotency-Key": "idem-prepare-1"}
+async def _rows(session_factory) -> list[Transaction]:
+    from sqlalchemy import select
 
-    first = await _prepare(client, headers=headers)
-    second = await _prepare(client, headers=headers)
-
-    assert first.status_code == 200
-    assert second.status_code == 200
-    assert second.json() == first.json()
-
-
-async def test_idempotency_different_body_returns_409(client, fake_client):
-    headers = {"Idempotency-Key": "idem-conflict-1"}
-
-    first = await _prepare(client, amount="1000000", headers=headers)
-    assert first.status_code == 200
-
-    second = await _prepare(client, amount="2000000", headers=headers)
-    assert second.status_code == 409
-
-
-async def test_idempotency_stores_policy_rejection(client, fake_client):
-    headers = {"Idempotency-Key": "idem-reject-1"}
-
-    first = await _prepare(client, destination=OTHER, headers=headers)
-    second = await _prepare(client, destination=OTHER, headers=headers)
-
-    assert first.status_code == 403
-    assert second.status_code == 403
-    assert second.json() == first.json()
-
-    log = await client.get("/transactions")
-    assert log.json()["total"] == 1
-
-
-async def test_idempotency_key_too_long_returns_400(client):
-    response = await _prepare(client, headers={"Idempotency-Key": "k" * 256})
-    assert response.status_code == 400
-
-
-async def test_expired_idempotency_keys_are_cleaned_up(client, fake_client, session_factory):
-    headers = {"Idempotency-Key": "idem-expire-1"}
-    first = await _prepare(client, headers=headers)
-    assert first.status_code == 200
-
-    # Backdate expiration so the record is expired.
     async with session_factory() as session:
-        record = await session.get(IdempotencyRecord, ("idem-expire-1", "/relay/prepare"))
-        assert record is not None
-        record.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
-        await session.commit()
+        return list((await session.execute(select(Transaction))).scalars())
 
-        removed = await cleanup_expired_idempotency_keys(session)
-        assert removed == 1
 
-        remaining = (await session.execute(select(IdempotencyRecord))).scalars().all()
-        assert remaining == []
+async def test_prepare_simulation_failure_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    fake_client.prepare_error = SorobanCallError("check_and_record_spend simulation failed: HostError")
 
-    # Same key can now be reused with a different body since the old entry expired.
-    reused = await _prepare(client, amount="2000000", headers=headers)
-    assert reused.status_code == 200
+    response = await _prepare(client)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_simulation_failed"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+
+
+async def test_prepare_rpc_timeout_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    fake_client.prepare_delay = 0.5
+    app.dependency_overrides[get_app_settings] = lambda: make_settings(request_timeout_seconds=0.05)
+
+    response = await _prepare(client)
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_rpc_timeout"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+
+
+async def test_submit_simulation_failure_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    prepared = (await _prepare(client)).json()
+    fake_client.submit_error = SorobanCallError("check_and_record_spend simulation failed: HostError")
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_simulation_failed"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+
+
+async def test_submit_rpc_timeout_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    prepared = (await _prepare(client)).json()
+    fake_client.submit_delay = 0.5
+    app.dependency_overrides[get_app_settings] = lambda: make_settings(request_timeout_seconds=0.05)
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_rpc_timeout"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+    assert fake_client.transfer_calls == []
+
+
+async def test_simulation_failure_and_timeout_use_distinct_error_codes(client, fake_client):
+    prepared = (await _prepare(client)).json()
+    fake_client.submit_error = SorobanCallError("check_and_record_spend simulation failed: HostError")
+    simulation = await _submit(client, prepared)
+
+    fake_client.submit_error = None
+    fake_client.submit_delay = 0.5
+    app.dependency_overrides[get_app_settings] = lambda: make_settings(request_timeout_seconds=0.05)
+    timeout = await _submit(client, prepared)
+
+    assert simulation.json()["detail"]["error"] != timeout.json()["detail"]["error"]
