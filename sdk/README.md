@@ -14,7 +14,10 @@ pip install -e sdk/
 Requires Python 3.10+ and `stellar-sdk` 15.0.0+ (the first release that
 decodes the `SOROBAN_CREDENTIALS_ADDRESS_V2` authorization entries the relay
 returns). CI tests the SDK on its own, without the server's dependencies, on
-Python 3.10 through 3.13. Not yet published to PyPI.
+Python 3.10 through 3.13. On every pull request CI also builds the wheel and
+installs it into clean virtualenvs to check that the base package imports
+without optional extras and that the `bridle-mcp` entry point works with the
+`[mcp]` extra. Not yet published to PyPI.
 
 ## Usage
 
@@ -72,6 +75,24 @@ Point your existing payment call at `BridleClient.pay()` instead of
 calling the destination directly, and handle `BridleRejected` the way
 you'd handle any other payment decline.
 
+## API reference
+
+Every public class and function, generated from the docstrings with
+[pdoc](https://pdoc.dev). CI builds it on every pull request and push to
+`main`: open a [CI run](https://github.com/Bridle-Stellar/Bridle-Backend/actions/workflows/ci.yml)
+and download the `sdk-api-reference` artifact. To build it yourself, from
+`sdk/`:
+
+```bash
+pip install ".[docs,mcp,langchain]"
+pdoc -d google -o api-docs bridle_sdk bridle_sdk.client bridle_sdk.exceptions bridle_sdk.x402 \
+  bridle_sdk.tools bridle_sdk.mcp_server bridle_sdk.integrations.langchain
+```
+
+Then open `api-docs/index.html`. The CrewAI adapter is left out because
+`crewai` and `mcp` can't be installed together; its `bridle_tools()` takes
+the same arguments as the LangChain one.
+
 ## Paying x402 APIs
 
 `client.fetch(url)` (or `await client.fetch_async(url)`) calls an API. If
@@ -88,6 +109,10 @@ except BridleRejected as e:  # the policy said no; nothing was signed
     print(e.reason)
 except X402PaymentFailed as e:  # paid, but the API refused; the spend stays recorded
     print(e.settlement)
+
+# After a successful response, the SDK reports the settlement hash back to the
+# relay and exposes it on the payment object:
+# result.payment.settlement_tx_hash
 print(result.response.status_code, result.payment)
 ```
 
@@ -112,6 +137,40 @@ output. The CrewAI tools never raise, because CrewAI calls a tool again
 when it raises, and a retried payment could pay twice. The backend repo's
 `examples/agent_frameworks` has a runnable agent for each.
 
+## Command line
+
+The SDK installs a `bridle` command for checking an agent's budget from a
+terminal or a script. It only reads `GET /policy` from the relay: nothing is
+signed or paid, and no agent secret key is needed. Amounts are integers in
+the token's smallest unit.
+
+```bash
+export BRIDLE_RELAY_URL=https://your-bridle-instance
+export BRIDLE_API_KEY=brdl_...                # if the relay requires one
+
+bridle status                                 # spent, remaining, cap, per-call max, kill switch
+bridle check --min-remaining 5000000          # exit 0 if the agent can spend at least that today
+bridle preview 2500000 --destination G...     # would this payment pass, and what is left after it?
+```
+
+`check` fails when the kill switch is active or less than `--min-remaining`
+(default 1) is left today. `preview` applies the relay's own pre-check in the
+same order (kill switch, allowlist, per-call maximum, daily cap) and reports
+the reason a payment would be rejected; without `--destination` it skips the
+allowlist. The contract stays the authority on a real payment.
+
+Every command accepts `--relay-url` and `--api-key` (overriding the
+environment), `--fresh` (bypass the relay's policy cache), `--timeout` and
+`--json` (print the result as a JSON object; a relay error is printed as
+`{"error": "relay_error", "message": ...}`).
+
+| Exit code | Meaning |
+|---|---|
+| `0` | OK: status read, check passed, or preview would be approved |
+| `1` | check failed, or preview would be rejected |
+| `2` | usage or configuration error (e.g. no relay URL) |
+| `3` | the relay could not be reached or answered with an error |
+
 ## MCP server
 
 `bridle-sdk[mcp]` adds `bridle-mcp`, a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -125,6 +184,8 @@ agent these tools:
 | `list_transactions` | Recent payment attempts and rejection reasons | always |
 | `pay` | `BridleClient.pay_async()` | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
 | `fetch_paid_url` | `BridleClient.fetch_async()` (GET, pays x402 up to a required `max_amount`) | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
+
+It also exposes the read-only MCP resource `bridle://status` (`application/json`), which returns the current on-chain policy and remaining daily budget.
 
 ```bash
 pip install "bridle-sdk[mcp]"
