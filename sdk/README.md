@@ -139,6 +139,32 @@ except X402PaymentFailed as e:  # paid, but the API refused; the spend stays rec
 print(result.response.status_code, result.payment)
 ```
 
+### SSRF Protection
+
+For security, `fetch()` validates that the resolved hostname is not in a
+private, loopback, link-local, or cloud-metadata IP range. This blocks
+SSRF (Server-Side Request Forgery) attacks where an adversary attempts to
+steer agent-controlled requests to internal services.
+
+Blocked ranges include:
+
+- **RFC 1918 private ranges**: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+- **Loopback**: 127.0.0.0/8 (IPv4) and ::1 (IPv6)
+- **Link-local**: 169.254.0.0/16 and fe80::/10
+- **Cloud metadata**: 169.254.169.254 (AWS EC2 metadata)
+- **Other reserved ranges**: per RFC 5735 and RFC 4291
+
+A blocked URL raises `X402Error` before any HTTP request is made. DNS
+resolution failures are allowed to pass (important for mock testing).
+
+For testing environments where you need to access local or private IPs,
+set `BRIDLE_ALLOW_PRIVATE_IPS=1`:
+
+```bash
+export BRIDLE_ALLOW_PRIVATE_IPS=1
+# now fetch() allows private IPs; use only in controlled test environments
+```
+
 The API key goes only to the relay, never to the paid API. Bridle gates
 and records x402 payments but does not settle them, so it cannot stop
 other code holding the agent's key from paying directly. The backend's
