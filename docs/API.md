@@ -1,0 +1,233 @@
+# API Reference
+
+Human-written reference for all routes in `app/routers/`. For error codes, rejection reasons, and SDK exceptions, see [`docs/ERRORS.md`](ERRORS.md).
+
+## Authentication
+
+- **Public (no API key):** `GET /health`, `GET /ready`
+- **Protected:** All other routes require an API key via `X-API-Key: <key>` or `Authorization: Bearer <key>` (when API key auth is enabled).
+
+---
+
+## Meta & Health (`app/routers/health.py`, `app/routers/metrics.py`)
+
+### `GET /health`
+Liveness probe. Auth: **None**.
+
+```bash
+curl -s http://localhost:8000/health
+```
+```json
+{ "status": "ok" }
+```
+
+### `GET /ready`
+Readiness probe checking `database`, `rpc` (including network passphrase match), and `contract`. Auth: **None**. Returns `200` when ready, `503` otherwise.
+
+```bash
+curl -s http://localhost:8000/ready
+```
+```json
+{
+  "status": "ready",
+  "checks": {
+    "database": { "ok": true },
+    "rpc": { "ok": true, "network_passphrase": "Test SDF Network ; September 2015" },
+    "contract": { "ok": true, "contract_id": "C...", "version_check": "unavailable" }
+  }
+}
+```
+
+### `GET /metrics`
+Prometheus text exposition. Auth: **API Key**. Returns `404` when `METRICS_ENABLED=false`.
+
+```bash
+curl -s -H "X-API-Key: $API_KEY" http://localhost:8000/metrics
+```
+
+---
+
+## Policy (`app/routers/policy.py`)
+
+All `POST /policy/*` routes return an unsigned Soroban transaction envelope (`UnsignedTransactionEnvelope`) for the owner's wallet to sign and submit. This backend never holds the owner's key.
+
+### `GET /policy`
+Returns the contract's `get_policy()` and `get_spend_status()`. Query param `fresh=true` bypasses the short-TTL cache. Auth: **API Key**. Returns `502` if the chain cannot be read.
+
+```bash
+curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/policy?fresh=false"
+```
+```json
+{
+  "owner": "G...",
+  "agents": ["G..."],
+  "token": "C...",
+  "daily_cap": 10000000,
+  "per_call_max": 2000000,
+  "kill_switch_active": false,
+  "allowlist": [{ "destination": "G...", "category": "api" }],
+  "spent_today": 0,
+  "remaining_today": 10000000,
+  "period_start": "2026-12-19T00:00:00Z",
+  "fetched_at": "2026-12-19T12:00:00Z"
+}
+```
+
+### Write-proxy endpoints (all return `UnsignedTransactionEnvelope`)
+
+| Method & Path | Body Fields | Description |
+| --- | --- | --- |
+| `POST /policy/daily-cap` | `owner_public_key`, `daily_cap` | Build unsigned `update_daily_cap` tx. |
+| `POST /policy/per-call-max` | `owner_public_key`, `per_call_max` | Build unsigned `update_per_call_max` tx. |
+| `POST /policy/allowlist/add` | `owner_public_key`, `destination`, `category` | Build unsigned `add_allowlist_entry` tx. |
+| `POST /policy/allowlist/remove` | `owner_public_key`, `destination` | Build unsigned `remove_allowlist_entry` tx. |
+| `POST /policy/agents/add` | `owner_public_key`, `agent` | Build unsigned `add_agent` tx. |
+| `POST /policy/agents/remove` | `owner_public_key`, `agent` | Build unsigned `remove_agent` tx (contract refuses removing last agent). |
+| `POST /policy/kill-switch` | `owner_public_key`, `active` | Build unsigned `set_kill_switch` tx. |
+| `POST /policy/ownership/transfer` | `owner_public_key`, `new_owner` | Step 1 of two-step ownership transfer. |
+| `POST /policy/ownership/accept` | `pending_owner_public_key` | Step 2 of two-step ownership transfer. |
+
+Example:
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"owner_public_key":"G...","daily_cap":"10000000"}' \
+  http://localhost:8000/policy/daily-cap
+```
+```json
+{
+  "xdr": "AAAAAgAAA...",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "description": "Set daily cap to 10000000"
+}
+```
+
+---
+
+## Relay (`app/routers/relay.py`)
+
+### `POST /relay/prepare`
+Runs local policy pre-check and returns unsigned authorization entries for `check_and_record_spend` and SEP-41 `transfer`. Auth: **API Key**.
+
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"agent_public_key":"G...","destination":"G...","amount":"1000000","token":"USDC"}' \
+  http://localhost:8000/relay/prepare
+```
+```json
+{
+  "destination": "G...",
+  "amount": "1000000",
+  "token": "C...",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "spend_auth_entry_xdr": "AAAA...",
+  "spend_valid_until_ledger": 123456,
+  "transfer_auth_entry_xdr": "AAAA...",
+  "transfer_valid_until_ledger": 123456
+}
+```
+Errors: `400` (invalid amount), `403` (rejected by policy pre-check), `502` (Soroban RPC prepare failure).
+
+### `POST /relay/submit`
+Verifies and submits signed authorization entries. Calls `check_and_record_spend` and, only if authorized, submits the SEP-41 `transfer`. Auth: **API Key**.
+
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"agent_public_key":"G...","destination":"G...","amount":"1000000","token":"USDC","spend_auth_entry_xdr":"AAAA...","transfer_auth_entry_xdr":"AAAA..."}' \
+  http://localhost:8000/relay/submit
+```
+Approved (`200 OK`):
+```json
+{
+  "status": "approved",
+  "transaction_id": "abc123...",
+  "destination": "G...",
+  "amount": "1000000",
+  "token": "USDC",
+  "payment_tx_hash": "deadbeef...",
+  "contract_tx_hash": "cafebabe...",
+  "spent_today": 1000000,
+  "remaining_today": 9000000
+}
+```
+Rejected (`403 Forbidden`):
+```json
+{
+  "detail": {
+    "status": "rejected",
+    "transaction_id": "abc123...",
+    "destination": "G...",
+    "amount": "1000000",
+    "token": "USDC",
+    "rejection": {
+      "reason": "daily_cap_exceeded",
+      "message": "Daily spend cap exceeded."
+    }
+  }
+}
+```
+Errors: `400` (invalid amount/XDR/mismatch), `403` (policy rejection or `upstream_error`), `502` (authorized on-chain but transfer delivery failed).
+
+---
+
+## x402 Relay (`app/routers/x402.py`)
+
+### `POST /relay/x402/prepare`
+Pre-checks an x402 payment and returns the unsigned `check_and_record_spend` entry and unsigned x402 payment transaction. Auth: **API Key**.
+
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"agent_public_key":"G...","pay_to":"G...","asset":"C...","amount":"1000000","max_timeout_seconds":60}' \
+  http://localhost:8000/relay/x402/prepare
+```
+Errors: `400` (invalid amount or non-contract `asset`), `403` (rejected by pre-check), `502` (Soroban RPC prepare failure).
+
+### `POST /relay/x402/authorize`
+Submits the signed `check_and_record_spend` entry. Does **not** submit the x402 transfer (the API's facilitator settles it). Auth: **API Key**.
+
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"agent_public_key":"G...","pay_to":"G...","asset":"C...","amount":"1000000","spend_auth_entry_xdr":"AAAA..."}' \
+  http://localhost:8000/relay/x402/authorize
+```
+```json
+{
+  "status": "approved",
+  "transaction_id": "abc123...",
+  "contract_tx_hash": "cafebabe...",
+  "spent_today": 1000000,
+  "remaining_today": 9000000
+}
+```
+Errors: `400`, `403` (see [`docs/ERRORS.md`](ERRORS.md)).
+
+---
+
+## Transactions (`app/routers/transactions.py`)
+
+### `GET /transactions`
+Paginated transaction log (newest first). Query params: `status` (`approved` | `rejected`), `destination`, `start_date`, `end_date` (ISO 8601), `limit` (1–200, default 50), `offset` (default 0). Auth: **API Key**.
+
+```bash
+curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions?limit=10&offset=0"
+```
+
+### `GET /transactions/summary`
+Current UTC day spend summary from live on-chain policy. Auth: **API Key**.
+
+```bash
+curl -s -H "X-API-Key: $API_KEY" http://localhost:8000/transactions/summary
+```
+
+### `GET /transactions/stats`
+Aggregate spend by destination and approval/rejection counts bucketed by `hour` or `day` (`bucket` query param). Auth: **API Key**.
+
+```bash
+curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions/stats?bucket=day"
+```
+
+### `GET /transactions/{transaction_id}`
+Fetch a single transaction by ID. Auth: **API Key**. Returns `404` if not found.
+
+```bash
+curl -s -H "X-API-Key: $API_KEY" http://localhost:8000/transactions/abc123
+```

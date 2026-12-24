@@ -53,6 +53,9 @@ class Transaction(Base):
     and the sync worker (backfilling spends that happened on-chain without
     going through this backend, e.g. manual contract calls during testing).
     `source` distinguishes the two so the log stays honest about provenance.
+
+    The /relay endpoint uses idempotency keys to prevent duplicate records
+    when the same payment request arrives concurrently.
     """
 
     __tablename__ = "transactions"
@@ -78,6 +81,11 @@ class Transaction(Base):
 
     # Hash of the on-chain check_and_record_spend invocation, when one was made.
     contract_tx_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    # Idempotency key provided by the client to prevent duplicate records
+    # for the same payment attempt. Unique constraint prevents concurrent
+    # identical requests from creating multiple rows.
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True, unique=True)
 
     source: Mapped[str] = mapped_column(String(16), default="relay")  # "relay" | "sync"
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)

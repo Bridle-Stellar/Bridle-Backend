@@ -24,7 +24,7 @@ from stellar_sdk.strkey import StrKey
 from app.config import Settings
 from app.database import get_db
 from app.deps import get_app_settings, get_policy_cache, get_soroban_client
-from app.models import PaymentStatus, RejectionReason
+from app.models import PaymentStatus, RejectionReason, Transaction
 from app.routers.relay import _decode_or_400, _log, _parse_amount, _rejection
 from app.schemas import RelayPaymentResponse, X402AuthorizeRequest, X402AuthorizeResponse, X402Prepared, X402PrepareRequest
 from app.services.policy_cache import PolicyStateCache
@@ -59,11 +59,33 @@ async def prepare_x402(
     amount = _parse_amount(payload.amount)
     _require_contract_asset(payload.asset)
 
+    # Check for existing transaction with same idempotency key
+    if payload.idempotency_key:
+        existing = await db.get(Transaction, payload.idempotency_key)
+        if existing:
+            # Return the existing transaction details without re-processing
+            raise _rejection(
+                existing.id,
+                existing.rejection_reason,
+                existing.detail,
+                existing.destination,
+                str(int(existing.amount)),
+                existing.token,
+            )
+
     precheck = precheck_payment(await cache.get(), payload.pay_to, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR
         tx = await _log(
-            db, payload.agent_public_key, payload.pay_to, payload.asset, amount, PaymentStatus.REJECTED, reason, precheck.message
+            db,
+            payload.agent_public_key,
+            payload.pay_to,
+            payload.asset,
+            amount,
+            PaymentStatus.REJECTED,
+            reason,
+            precheck.message,
+            idempotency_key=payload.idempotency_key,
         )
         raise _rejection(tx.id, reason, precheck.message, payload.pay_to, payload.amount, payload.asset)
 
@@ -120,7 +142,15 @@ async def authorize_x402(
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR
         tx = await _log(
-            db, payload.agent_public_key, payload.pay_to, payload.asset, amount, PaymentStatus.REJECTED, reason, precheck.message
+            db,
+            payload.agent_public_key,
+            payload.pay_to,
+            payload.asset,
+            amount,
+            PaymentStatus.REJECTED,
+            reason,
+            precheck.message,
+            idempotency_key=payload.idempotency_key,
         )
         raise _rejection(tx.id, reason, precheck.message, payload.pay_to, payload.amount, payload.asset)
 
@@ -138,6 +168,7 @@ async def authorize_x402(
             PaymentStatus.REJECTED,
             RejectionReason.UPSTREAM_ERROR,
             message,
+            idempotency_key=payload.idempotency_key,
         )
         raise _rejection(tx.id, RejectionReason.UPSTREAM_ERROR, message, payload.pay_to, payload.amount, payload.asset) from exc
     finally:
@@ -146,14 +177,30 @@ async def authorize_x402(
     if not authorization.authorized:
         message = authorization.reason or "Denied by on-chain policy check."
         tx = await _log(
-            db, payload.agent_public_key, payload.pay_to, payload.asset, amount, PaymentStatus.REJECTED,
-            RejectionReason.CHAIN_AUTHORIZATION_DENIED, message, contract_tx_hash=authorization.tx_hash or None,
+            db,
+            payload.agent_public_key,
+            payload.pay_to,
+            payload.asset,
+            amount,
+            PaymentStatus.REJECTED,
+            RejectionReason.CHAIN_AUTHORIZATION_DENIED,
+            message,
+            contract_tx_hash=authorization.tx_hash or None,
+            idempotency_key=payload.idempotency_key,
         )  # fmt: skip
         raise _rejection(tx.id, RejectionReason.CHAIN_AUTHORIZATION_DENIED, message, payload.pay_to, payload.amount, payload.asset)
 
     tx = await _log(
-        db, payload.agent_public_key, payload.pay_to, payload.asset, amount, PaymentStatus.APPROVED, None, X402_DETAIL,
+        db,
+        payload.agent_public_key,
+        payload.pay_to,
+        payload.asset,
+        amount,
+        PaymentStatus.APPROVED,
+        None,
+        X402_DETAIL,
         contract_tx_hash=authorization.tx_hash,
+        idempotency_key=payload.idempotency_key,
     )  # fmt: skip
     return X402AuthorizeResponse(
         status=PaymentStatus.APPROVED,

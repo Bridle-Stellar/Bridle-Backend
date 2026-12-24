@@ -143,3 +143,39 @@ and it needs agent accounts that are contracts rather than plain keypairs.
 - Reporting the settlement transaction hash back to the relay so the log row
   links the x402 transfer (tracked as an issue).
 - `preview_spend` (needs Bridle Contract v0.2).
+
+## Sequence Diagram (`BridleClient.fetch`)
+
+The diagram below shows how `BridleClient.fetch()` coordinates the Bridle gate (`/relay/x402/prepare` and `/relay/x402/authorize`) with the paid API's x402 v2 flow. Enforcement is **not atomic** with settlement: the spend is recorded on-chain during `/relay/x402/authorize`, before the paid API's facilitator settles the transfer.
+
+```mermaid
+sequenceDiagram
+    actor SDK as BridleClient.fetch
+    participant PaidAPI as Paid API (x402 v2)
+    participant Relay as Bridle Backend (/relay/x402)
+    participant Chain as Soroban Contract
+
+    SDK->>PaidAPI: GET resource
+    PaidAPI-->>SDK: 402 Payment Required (PAYMENT-REQUIRED header)
+    SDK->>SDK: Parse & select payable requirement (exact, sponsored fees, contract asset)
+
+    rect rgb(235, 245, 255)
+        Note over SDK,Chain: Bridle gate & record (on-chain, before settlement)
+        SDK->>Relay: POST /relay/x402/prepare
+        Relay->>Chain: Prepare check_and_record_spend + unsigned x402 transfer tx
+        Relay-->>SDK: 200 OK (unsigned spend auth entry + unsigned payment tx)
+        SDK->>SDK: Verify & sign spend auth entry
+        SDK->>Relay: POST /relay/x402/authorize (signed spend auth entry)
+        Relay->>Chain: Submit check_and_record_spend
+        alt Policy denied
+            Relay-->>SDK: 403 Forbidden (BridleRejected)
+        else Policy approved & recorded on-chain
+            Relay-->>SDK: 200 OK (transaction_id, contract_tx_hash)
+        end
+    end
+
+    Note over SDK,PaidAPI: Non-atomic boundary: spend is already recorded on-chain
+    SDK->>SDK: Verify & sign payment transaction auth entry
+    SDK->>PaidAPI: Retry GET resource (PAYMENT-SIGNATURE header)
+    PaidAPI-->>SDK: 200 OK + PAYMENT-RESPONSE (or 402 / settlement failure -> X402PaymentFailed)
+```

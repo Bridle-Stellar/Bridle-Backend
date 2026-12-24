@@ -43,6 +43,9 @@ data in the `bridle-data` volume.
 
 ## Production settings
 
+For the full list of environment variables with types, defaults, and examples,
+see [CONFIGURATION.md](CONFIGURATION.md).
+
 | Setting | Recommendation |
 |---|---|
 | `BRIDLE_ENV` | `production` (the image's default) |

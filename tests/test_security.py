@@ -30,17 +30,32 @@ def _use_settings(**overrides):
 
 
 @pytest.mark.parametrize(("method", "path"), PROTECTED)
-async def test_missing_key_is_401(client, method, path):
-    response = await client.request(method, path, headers={API_KEY_HEADER: ""}, json={})
+@pytest.mark.parametrize("key_state", ["missing", "empty", "wrong-length", "revoked"])
+async def test_invalid_api_keys_are_401_and_never_logged(client, caplog, method, path, key_state):
+    presented_key = {
+        "missing": None,
+        "empty": "",
+        "wrong-length": "short-key",
+        "revoked": TEST_API_KEY,
+    }[key_state]
+    if key_state == "revoked":
+        _use_settings(bridle_api_keys=hash_api_key("replacement-key"))
+
+    if presented_key is None:
+        client.headers.pop(API_KEY_HEADER)
+        headers = {}
+    else:
+        headers = {API_KEY_HEADER: presented_key}
+
+    with caplog.at_level(logging.WARNING):
+        response = await client.request(method, path, headers=headers, json={})
+
     assert response.status_code == 401
     assert response.json()["detail"]["error"] == "unauthorized"
     assert response.headers["WWW-Authenticate"] == API_KEY_HEADER
-
-
-@pytest.mark.parametrize(("method", "path"), PROTECTED)
-async def test_wrong_key_is_401(client, method, path):
-    response = await client.request(method, path, headers={API_KEY_HEADER: TEST_API_KEY + "x"}, json={})
-    assert response.status_code == 401
+    for secret in (TEST_API_KEY, "replacement-key", presented_key):
+        if secret:
+            assert secret not in caplog.text
 
 
 async def test_valid_key_is_accepted(client):
