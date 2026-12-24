@@ -105,4 +105,4 @@ app.include_router(transactions.router, dependencies=_protected)
 app.include_router(agents.router, dependencies=_protected)
 app.include_router(policy.router, dependencies=[Depends(limit_by_ip)])
 app.include_router(health.router)  # probes: no key, no rate limit
-app.include_router(metrics.router, dependencies=_protected)
+app.include_router(metrics.router, dependencies=_read_protected)
