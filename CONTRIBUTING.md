@@ -31,14 +31,20 @@ mypy                  # config in mypy.ini
 pytest --cov          # fails below the floor in .coveragerc
 ```
 
-If you change `app/models.py`, verify that Alembic migrations match the ORM models against a fresh database (CI runs this and `tests/test_migrations.py` checks it too):
+To run the first three on every commit instead of remembering them, install
+[pre-commit](https://pre-commit.com) and the hooks:
 
 ```bash
-DATABASE_URL=sqlite+aiosqlite:///./ci-migrations.db alembic upgrade head
-DATABASE_URL=sqlite+aiosqlite:///./ci-migrations.db alembic check
+pip install pre-commit      # or: pipx install pre-commit
+pre-commit install
+pre-commit run --all-files  # once, to check the current tree
 ```
 
-If `alembic check` or `tests/test_migrations.py` reports model drift, generate a new migration with `alembic revision --autogenerate -m "describe change"`.
+`.pre-commit-config.yaml` mirrors the CI commands: `ruff check --fix`,
+`ruff format` and `mypy`. The hooks use `language: system`, so they run the
+ruff and mypy installed from `requirements-dev.lock` (see Setup) rather than
+downloading their own copies. Tests are not hooked; keep running
+`pytest --cov` yourself before pushing.
 
 The SDK must keep working without the server's dependencies. Its own tests
 are in `sdk/tests/` and must not import `app`. To run them the way CI does:
@@ -46,6 +52,9 @@ are in `sdk/tests/` and must not import `app`. To run them the way CI does:
 ```bash
 cd sdk && pip install ".[test]" && python -m pytest tests
 ```
+
+To add a new agent-framework adapter under `sdk/bridle_sdk/integrations/`,
+see [docs/NEW_INTEGRATION.md](docs/NEW_INTEGRATION.md).
 
 The unit tests never touch a network. If your change touches how this
 backend talks to the chain (the relay flow, the decoders, the write
@@ -126,6 +135,12 @@ an issue first. Docs fixes and typos can go straight to a PR.
   transaction hash you didn't actually create or observe.
 - CI must be green. A maintainer reviews every PR; changes to the relay
   flow, signing, or the decoders need extra review time.
+
+## Releases
+
+Releases are manual and require maintainer approval. See
+[docs/RELEASING.md](docs/RELEASING.md) for the full Backend and `bridle-sdk`
+release checklist, including TestPyPI dry-run instructions.
 
 ## Security issues
 
