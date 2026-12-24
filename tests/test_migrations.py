@@ -47,7 +47,7 @@ async def test_empty_database_migrates_to_head_matching_models(tmp_path):
 
     assert revision == _head()
     assert diff == []
-    assert {"transactions", "contract_events", "sync_cursor", "alembic_version"} <= tables
+    assert {"transactions", "agent_labels", "contract_events", "sync_cursor", "alembic_version"} <= tables
 
 
 async def test_v0_1_database_is_adopted_and_keeps_its_rows(tmp_path):

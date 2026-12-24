@@ -5,12 +5,13 @@ These double as the OpenAPI schema (FastAPI generates /docs from them), so
 field descriptions here are user-facing documentation, not just comments.
 """
 
+import unicodedata
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from app.models import PaymentStatus, RejectionReason
+from app.models import AGENT_LABEL_MAX_LENGTH, PaymentStatus, RejectionReason
 
 # ---------------------------------------------------------------------------
 # The payment relay: a two-step, x402-*inspired* exchange
@@ -150,6 +151,7 @@ class X402AuthorizeResponse(BaseModel):
 class TransactionOut(BaseModel):
     id: str
     agent: str | None
+    agent_label: str | None = Field(default=None, description="Optional server-side display label for the agent.")
     destination: str
     token: str
     amount: float
@@ -162,6 +164,24 @@ class TransactionOut(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class AgentLabelRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=AGENT_LABEL_MAX_LENGTH, description="Human-readable agent label.")
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def sanitize_label(cls, value: object) -> object:
+        if isinstance(value, str):
+            if len(value) > AGENT_LABEL_MAX_LENGTH:
+                raise ValueError(f"Label must be at most {AGENT_LABEL_MAX_LENGTH} characters.")
+            value = "".join(char for char in value.strip() if unicodedata.category(char) not in {"Cc", "Cf"})
+        return value
+
+
+class AgentLabelOut(BaseModel):
+    agent: str
+    label: str
 
 
 class Page(BaseModel):

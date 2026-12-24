@@ -205,7 +205,7 @@ Errors: `400`, `403` (see [`docs/ERRORS.md`](ERRORS.md)).
 ## Transactions (`app/routers/transactions.py`)
 
 ### `GET /transactions`
-Paginated transaction log (newest first). Query params: `status` (`approved` | `rejected`), `destination`, `start_date`, `end_date` (ISO 8601), `limit` (1–200, default 50), `offset` (default 0). Auth: **API Key**.
+Paginated transaction log (newest first), including `agent_label` when a server-side label exists for the transaction's agent. Query params: `status` (`approved` | `rejected`), `destination`, `start_date`, `end_date` (ISO 8601), `limit` (1–200, default 50), `offset` (default 0). Auth: **API Key**.
 
 ```bash
 curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions?limit=10&offset=0"
@@ -226,8 +226,23 @@ curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions/stats?bucke
 ```
 
 ### `GET /transactions/{transaction_id}`
-Fetch a single transaction by ID. Auth: **API Key**. Returns `404` if not found.
+Fetch a single transaction by ID, including `agent_label` when set. Auth: **API Key**. Returns `404` if not found.
 
 ```bash
 curl -s -H "X-API-Key: $API_KEY" http://localhost:8000/transactions/abc123
+```
+
+## Agent labels (`app/routers/agents.py`)
+
+Labels are stored by agent address and appear as the nullable `agent_label` field in transaction responses. Labels are trimmed, control/format characters are removed, and the sanitized value must contain 1–64 characters. Auth: **API Key**.
+
+| Method & Path | Body | Description |
+| --- | --- | --- |
+| `PUT /agents/{agent}/label` | `{"label":"Research bot"}` | Create or replace the agent's label. |
+| `DELETE /agents/{agent}/label` | — | Remove the label; returns `404` if no label exists. |
+
+```bash
+curl -s -X PUT -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"label":"Research bot"}' \
+  http://localhost:8000/agents/G.../label
 ```

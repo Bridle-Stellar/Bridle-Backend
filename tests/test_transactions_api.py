@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import insert
 
-from app.models import PaymentStatus, RejectionReason, Transaction
+from app.models import AgentLabel, PaymentStatus, RejectionReason, Transaction
 from tests.conftest import default_policy
 
 pytestmark = pytest.mark.asyncio
@@ -52,6 +52,32 @@ async def test_list_transactions_pagination(client, session_factory):
     page2 = (await client.get("/transactions", params={"limit": 2, "offset": 2})).json()
     assert len(page2["items"]) == 2
     assert page1["items"][0]["id"] != page2["items"][0]["id"]
+
+
+async def test_transaction_responses_include_optional_agent_label(client, session_factory):
+    now = datetime.now(timezone.utc)
+    row = _row(DEST_A, 1.0, PaymentStatus.APPROVED, now)
+    row["agent"] = "GAGENT"
+    await _seed(session_factory, [row])
+    async with session_factory() as session:
+        session.add(AgentLabel(agent="GAGENT", label="Research bot"))
+        await session.commit()
+
+    listed = (await client.get("/transactions")).json()["items"][0]
+    single = (await client.get(f"/transactions/{row['id']}")).json()
+
+    assert listed["agent_label"] == "Research bot"
+    assert single["agent_label"] == "Research bot"
+
+
+async def test_transaction_without_agent_label_returns_null(client, session_factory):
+    now = datetime.now(timezone.utc)
+    row = _row(DEST_A, 1.0, PaymentStatus.APPROVED, now)
+    await _seed(session_factory, [row])
+
+    response = await client.get("/transactions")
+
+    assert response.json()["items"][0]["agent_label"] is None
 
 
 async def test_list_transactions_filters_by_status_and_destination(client, session_factory):
