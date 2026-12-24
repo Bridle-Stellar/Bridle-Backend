@@ -271,6 +271,45 @@ class PolicyUnavailableResponse(BaseModel):
     detail: PolicyUnavailableDetail
 
 
+class PreviewSpendRequest(BaseModel):
+    agent_public_key: str = Field(description="Stellar address (G...) of the agent whose spend is being simulated.")
+    destination: str = Field(description="Destination Stellar address (G... or C...) to check.")
+    amount: str = Field(description="Amount to simulate, as a decimal string in the token's smallest unit.")
+    token: str = Field(default="native", description="Asset identifier: 'native' for XLM, or a Soroban SEP-41 token contract ID.")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "agent_public_key": "GAGENTEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXA",
+                "destination": "GDESTEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXAMP",
+                "amount": "1000000",
+                "token": "native",
+            }
+        }
+    }
+
+
+class PreviewSpendResponse(BaseModel):
+    outcome: Literal["approved", "rejected"] = Field(description="Whether the contract would approve or reject this spend.")
+    reason: str | None = Field(
+        default=None,
+        description="Contract RejectReason variant name when outcome is 'rejected' (e.g. 'ExceedsPerCallMax').",
+    )
+    spent_today: int | None = Field(default=None, description="Projected spent_today if approved.")
+    remaining_today: int | None = Field(default=None, description="Projected remaining_today if approved.")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "outcome": "rejected",
+                "reason": "ExceedsPerCallMax",
+                "spent_today": None,
+                "remaining_today": None,
+            }
+        }
+    }
+
+
 # ---------------------------------------------------------------------------
 # Policy write proxy
 # ---------------------------------------------------------------------------

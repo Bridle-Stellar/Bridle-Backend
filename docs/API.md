@@ -77,6 +77,23 @@ curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/policy?fresh=false"
 }
 ```
 
+### `POST /policy/preview`
+Simulates the contract's read-only `preview_spend` without writing anything on-chain or in the database. Auth: **API Key**. Returns `502` if the chain simulation fails.
+
+```bash
+curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"agent_public_key":"G...","destination":"G...","amount":"1000000","token":"native"}' \
+  http://localhost:8000/policy/preview
+```
+```json
+{
+  "outcome": "rejected",
+  "reason": "ExceedsPerCallMax",
+  "spent_today": null,
+  "remaining_today": null
+}
+```
+
 ### Write-proxy endpoints (all return `UnsignedTransactionEnvelope`)
 
 | Method & Path | Body Fields | Description |
