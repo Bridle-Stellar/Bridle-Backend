@@ -41,6 +41,15 @@ class RelayPrepareRequest(BaseModel):
     amount: str = Field(description="Amount to pay, as a decimal string in the token's smallest unit.")
     token: str = Field(description="Asset identifier: 'native' for XLM, or a Soroban SEP-41 token contract ID.")
     resource: str | None = Field(default=None, description="Optional identifier of what's being paid for, for logging.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description=(
+            "Optional unique identifier for this payment attempt. "
+            "Using the same idempotency key for multiple requests with the same parameters "
+            "will return the same transaction ID without double-recording the payment. "
+            "This enables idempotent payment requests to prevent duplicates from concurrent requests."
+        ),
+    )
 
 
 class RejectionDetail(BaseModel):
@@ -73,6 +82,10 @@ class RelaySubmitRequest(BaseModel):
     resource: str | None = None
     spend_auth_entry_xdr: str = Field(description="The signed version of the entry returned by /relay/prepare.")
     transfer_auth_entry_xdr: str = Field(description="The signed version of the entry returned by /relay/prepare.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description="Optional unique identifier matching the /relay/prepare request. Used for idempotent requests.",
+    )
 
 
 class RelayPaymentResponse(BaseModel):
@@ -110,6 +123,15 @@ class X402PrepareRequest(BaseModel):
         default=60, ge=1, le=3600, description="`maxTimeoutSeconds` from the requirement; bounds the payment entry's lifetime."
     )
     resource: str | None = Field(default=None, description="The URL being paid for, for the log.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description=(
+            "Optional unique identifier for this payment attempt. "
+            "Using the same idempotency key for multiple requests with the same parameters "
+            "will return the same transaction ID without double-recording the payment. "
+            "This enables idempotent payment requests to prevent duplicates from concurrent requests."
+        ),
+    )
 
 
 class X402Prepared(BaseModel):
@@ -130,6 +152,10 @@ class X402AuthorizeRequest(BaseModel):
     asset: str
     resource: str | None = None
     spend_auth_entry_xdr: str = Field(description="The signed check_and_record_spend entry from /relay/x402/prepare.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description="Optional unique identifier matching the /relay/x402/prepare request. Used for idempotent requests.",
+    )
 
 
 class X402AuthorizeResponse(BaseModel):
@@ -158,6 +184,7 @@ class TransactionOut(BaseModel):
     detail: str | None
     payment_tx_hash: str | None
     contract_tx_hash: str | None
+    idempotency_key: str | None
     source: Literal["relay", "sync"]
     created_at: datetime
 

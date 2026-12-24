@@ -12,6 +12,8 @@ Contract"), and only forwards approved payments. It also ships a minimal
 client SDK (`sdk/`): an agent calls `BridleClient.pay()` (or `fetch()`
 for x402 APIs) instead of paying directly.
 
+See the [documentation index](docs/README.md) for architecture notes, ADRs, guides, and translations.
+
 **This backend contains no policy logic of its own.** The Soroban
 contract is the sole source of truth; its `check_and_record_spend` call is
 the final authority on every request. The local pre-check
@@ -154,6 +156,8 @@ Then open http://127.0.0.1:8000/docs for interactive OpenAPI docs.
 Or with Docker: `docker compose up --build` (local) or see
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production image, reverse
 proxy settings, Prometheus metrics at `GET /metrics`, and SQLite backups.
+Hit a setup or runtime error? See
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 The database schema is managed by Alembic migrations (`migrations/`),
 which the app applies at startup. See "Database migrations" below.
@@ -203,6 +207,9 @@ Notable ones:
 | Variable | Purpose |
 |---|---|
 | `BRIDLE_CONTRACT_ID` | The Bridle Contract instance this backend guards (one per deployment, v1) |
+| `EXPECTED_CONTRACT_VERSION` | Expected `version()` reported by the contract (default `0.2.0`; empty skips version check) |
+| `EXPECTED_CONTRACT_INTERFACE` | Optional expected `supported_interface()` reported by the contract (empty skips interface check) |
+| `CONTRACT_VERSION_MISMATCH_ACTION` | `warn` (default) logs a warning on mismatch; `fail` fails startup and marks `/ready` as 503 |
 | `RELAYER_SECRET_KEY` | This backend's fee-paying signing key — see "Auth model" |
 | `SOROBAN_RPC_URL` / `NETWORK_PASSPHRASE` | Must point at the same network |
 | `DATABASE_URL` | SQLite by default; any SQLAlchemy async URL works |
@@ -246,6 +253,18 @@ per IP, since each call can cost an RPC round trip.
   limit applies to the real client address, not the proxy's.
 - **Local development** can set `BRIDLE_AUTH_DISABLED=true`. The service
   logs a warning at startup, and refuses to start if `BRIDLE_ENV=production`.
+
+### Security headers
+
+- `X-Content-Type-Options: nosniff` is on every response.
+- `Cache-Control: no-store` is on every response except the API docs
+  (`/docs`, `/redoc`, `/openapi.json`), so browsers and proxies don't keep
+  policy, transaction or relay data. A route that sets its own
+  `Cache-Control` keeps it.
+
+The one exception is the plain-text `Internal Server Error` sent for an
+unhandled exception, which is produced outside the middleware and carries
+no data.
 
 ### Request IDs and logs
 
@@ -293,15 +312,25 @@ check passes, 503 otherwise, same body either way:
 {"status": "ready", "checks": {
   "database": {"ok": true},
   "rpc": {"ok": true, "network_passphrase": "Test SDF Network ; September 2015"},
-  "contract": {"ok": true, "contract_id": "C...", "version_check": "unavailable"}}}
+  "contract": {"ok": true, "contract_id": "C...", "version": "0.2.0", "supported_interface": "bridle-policy-v1", "version_check": "ok"}}}
 ```
 
 - `database`: `SELECT 1` succeeds.
 - `rpc`: the RPC answers `getNetwork` *and* serves the network
   `NETWORK_PASSPHRASE` names. A mismatch fails the check.
-- `contract`: `BRIDLE_CONTRACT_ID` is set and is a valid contract address.
-  Checking the deployed contract's `version()` needs Bridle Contract v0.2;
-  until this backend targets it, `version_check` is `"unavailable"`.
+- `contract`: `BRIDLE_CONTRACT_ID` is set and is a valid contract address,
+  and the deployed contract's `version()` and `supported_interface()` are
+  queried (also checked at startup). `version_check` is `"ok"`, `"mismatch"`,
+  or `"unavailable"` (for v0.1 contracts without those methods). On mismatch,
+  a warning is logged; set `CONTRACT_VERSION_MISMATCH_ACTION=fail` to fail
+  startup and return 503 from `/ready`.
+
+### Compatibility
+
+| Bridle Backend | Bridle Contract | `version()` / `supported_interface()` | Status |
+|---|---|---|---|
+| `0.2.x` | `0.2.0` | Detected at startup and exposed in `/ready` | Supported (default `EXPECTED_CONTRACT_VERSION=0.2.0`) |
+| `0.2.x` | `0.1.0` | Not present on-chain (`version_check: "unavailable"`) | Supported with warning (`CONTRACT_VERSION_MISMATCH_ACTION=warn`) |
 
 A failed check's `error` holds a short reason (only the exception type for
 unexpected errors; details go to the log). Each check has a
@@ -523,6 +552,8 @@ request:
   It then installs the `mcp` extra and runs the MCP server tests.
 - **integrations** (Python 3.12, 3.13): installs the SDK with LangChain and
   CrewAI, type-checks the adapters and runs their tests.
+- **sdk api reference**: builds the SDK's API docs from its docstrings with pdoc
+  and uploads them as the `sdk-api-reference` artifact.
 - **dependency audit**: `pip-audit` against both lock files.
 
 ### Dependencies
@@ -573,7 +604,7 @@ and the Docker base image.
   approval signs it exactly once, tampered payment transactions are refused,
   and the API key never reaches the paid API.
 - `tests/test_security.py`, `tests/test_ready.py`, `tests/test_metrics.py`,
-  `tests/test_migrations.py` — API keys and rate limits, readiness, metrics
+  `tests/test_migrations.py` — API keys, rate limits and security headers, readiness, metrics
   labels, and migrations (including upgrading a v0.1 database).
 - `sdk/tests/test_mcp_server.py`, `test_agent_tools.py`,
   `test_integration_langchain.py`, `test_integration_crewai.py` — the agent
@@ -625,7 +656,7 @@ app/
   models.py          ORM models (Transaction, ContractEvent, SyncCursor)
   schemas.py         Pydantic request/response models (also the OpenAPI schema)
   deps.py            FastAPI dependency providers
-  security.py        API key check, rate limits, `python -m app.security new-key`
+  security.py        API key check, rate limits, security headers, `python -m app.security new-key`
   logging_config.py  JSON logs, request IDs, log redaction
   migrations.py      Runs Alembic at startup; adopts v0.1 databases
   metrics.py         Prometheus counters and histograms (no secrets in labels)
@@ -652,7 +683,7 @@ sdk/
   tests/             SDK tests; run with only the SDK installed
 tests/               Backend tests; tests/integration/ runs against testnet
 examples/            x402_demo/, agent_frameworks/ (testnet only)
-docs/                X402_DESIGN.md, DEPLOYMENT.md, INTEGRATION_TESTING.md
+docs/                Documentation index (docs/README.md), ADRs, guides, and translations
 ```
 
 ## Non-goals (v1)

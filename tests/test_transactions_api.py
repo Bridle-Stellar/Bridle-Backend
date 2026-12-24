@@ -137,3 +137,56 @@ async def test_summary_reflects_live_policy_state(client, fake_client):
 async def test_get_single_transaction_not_found(client):
     response = await client.get("/transactions/does-not-exist")
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "limit,offset,expected_status",
+    [
+        (0, 0, 422),  # limit=0 is invalid
+        (-1, 0, 422),  # negative limit is invalid
+        (201, 0, 422),  # limit > MAX_PAGE_SIZE is invalid
+        (50, -1, 422),  # negative offset is invalid
+    ],
+)
+async def test_pagination_validation_errors(limit, offset, expected_status, client):
+    """Invalid pagination parameters should return 422 validation errors."""
+    response = await client.get("/transactions", params={"limit": limit, "offset": offset})
+    assert response.status_code == expected_status
+    assert response.json()["detail"] is not None  # Pydantic validation error detail
+
+
+async def test_limit_zero_returns_empty(client, session_factory):
+    """limit=0 is invalid (422), but we test it separately to verify Pydantic validation."""
+    now = datetime.now(timezone.utc)
+    await _seed(session_factory, [_row(DEST_A, 1.0, PaymentStatus.APPROVED, now)])
+
+    response = await client.get("/transactions", params={"limit": 0, "offset": 0})
+    assert response.status_code == 422
+
+
+async def test_offset_past_end_returns_empty(client, session_factory):
+    """An offset beyond the total results should return empty items but correct total."""
+    now = datetime.now(timezone.utc)
+    await _seed(session_factory, [_row(DEST_A, 1.0, PaymentStatus.APPROVED, now), _row(DEST_B, 2.0, PaymentStatus.APPROVED, now)])
+
+    response = (await client.get("/transactions", params={"limit": 10, "offset": 100})).json()
+    assert response["total"] == 2
+    assert response["items"] == []
+    assert response["limit"] == 10
+    assert response["offset"] == 100
+
+
+async def test_empty_database_returns_empty_list(client):
+    """Querying an empty database should return zero total and empty items."""
+    response = (await client.get("/transactions", params={"limit": 10, "offset": 0})).json()
+    assert response["total"] == 0
+    assert response["items"] == []
+    assert response["limit"] == 10
+    assert response["offset"] == 0
+
+
+async def test_empty_database_stats(client):
+    """Stats on empty database should return zero counts and empty lists."""
+    result = (await client.get("/transactions/stats")).json()
+    assert result["by_destination"] == []
+    assert result["over_time"] == []

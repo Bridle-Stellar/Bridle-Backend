@@ -7,6 +7,10 @@ Human-written reference for all routes in `app/routers/`. For error codes, rejec
 - **Public (no API key):** `GET /health`, `GET /ready`
 - **Protected:** All other routes require an API key via `X-API-Key: <key>` or `Authorization: Bearer <key>` (when API key auth is enabled).
 
+## Response headers
+
+All responses carry `X-Content-Type-Options: nosniff`, and all except the API docs carry `Cache-Control: no-store`. See the README's "Security headers".
+
 ---
 
 ## Meta & Health (`app/routers/health.py`, `app/routers/metrics.py`)
@@ -33,7 +37,7 @@ curl -s http://localhost:8000/ready
   "checks": {
     "database": { "ok": true },
     "rpc": { "ok": true, "network_passphrase": "Test SDF Network ; September 2015" },
-    "contract": { "ok": true, "contract_id": "C...", "version_check": "unavailable" }
+    "contract": { "ok": true, "contract_id": "C...", "version": "0.2.0", "supported_interface": "bridle-policy-v1", "version_check": "ok" }
   }
 }
 ```

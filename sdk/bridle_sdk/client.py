@@ -47,6 +47,8 @@ DEFAULT_TIMEOUT_SECONDS = 10.0
 
 @dataclass
 class PaymentResult:
+    """An approved payment, as reported by the relay's /relay/submit."""
+
     status: str
     transaction_id: str
     destination: str
@@ -67,6 +69,13 @@ class PreviewSpendResult:
 
 
 class BridleClient:
+    """Pays through a Bridle relay on behalf of one agent.
+
+    Every payment is checked on-chain by the Bridle contract, and what the
+    relay returns is verified before it is signed. `pay()` and `fetch()`
+    have async variants, `pay_async()` and `fetch_async()`.
+    """
+
     def __init__(
         self,
         relay_url: str,
@@ -109,10 +118,12 @@ class BridleClient:
 
     @property
     def relay_url(self) -> str:
+        """The relay's base URL, without a trailing slash."""
         return self._base_url
 
     @property
     def api_key(self) -> str | None:
+        """The relay API key this client sends, or None if it has none."""
         return self._api_key
 
     def pay(self, destination: str, amount: str | int, token: str = "native", resource: str | None = None) -> PaymentResult:
