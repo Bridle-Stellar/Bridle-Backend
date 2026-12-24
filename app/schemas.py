@@ -5,12 +5,13 @@ These double as the OpenAPI schema (FastAPI generates /docs from them), so
 field descriptions here are user-facing documentation, not just comments.
 """
 
+import unicodedata
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from app.models import PaymentStatus, RejectionReason
+from app.models import AGENT_LABEL_MAX_LENGTH, PaymentStatus, RejectionReason
 
 # ---------------------------------------------------------------------------
 # The payment relay: a two-step, x402-*inspired* exchange
@@ -41,6 +42,15 @@ class RelayPrepareRequest(BaseModel):
     amount: str = Field(description="Amount to pay, as a decimal string in the token's smallest unit.")
     token: str = Field(description="Asset identifier: 'native' for XLM, or a Soroban SEP-41 token contract ID.")
     resource: str | None = Field(default=None, description="Optional identifier of what's being paid for, for logging.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description=(
+            "Optional unique identifier for this payment attempt. "
+            "Using the same idempotency key for multiple requests with the same parameters "
+            "will return the same transaction ID without double-recording the payment. "
+            "This enables idempotent payment requests to prevent duplicates from concurrent requests."
+        ),
+    )
 
 
 class RejectionDetail(BaseModel):
@@ -73,6 +83,10 @@ class RelaySubmitRequest(BaseModel):
     resource: str | None = None
     spend_auth_entry_xdr: str = Field(description="The signed version of the entry returned by /relay/prepare.")
     transfer_auth_entry_xdr: str = Field(description="The signed version of the entry returned by /relay/prepare.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description="Optional unique identifier matching the /relay/prepare request. Used for idempotent requests.",
+    )
 
 
 class RelayPaymentResponse(BaseModel):
@@ -104,12 +118,25 @@ class RelayPaymentResponse(BaseModel):
 class X402PrepareRequest(BaseModel):
     agent_public_key: str = Field(description="Stellar address (G...) of the registered agent paying.")
     pay_to: str = Field(description="`payTo` from the x402 payment requirement.")
-    amount: str = Field(description="`amount` from the x402 payment requirement, in the asset's smallest unit.")
+    amount: str = Field(
+        pattern=r"^[1-9][0-9]*$",
+        max_length=78,
+        description="`amount` from the x402 payment requirement, in the asset's smallest unit.",
+    )
     asset: str = Field(description="`asset` from the x402 payment requirement: a SEP-41 token contract address (C...).")
     max_timeout_seconds: int = Field(
         default=60, ge=1, le=3600, description="`maxTimeoutSeconds` from the requirement; bounds the payment entry's lifetime."
     )
     resource: str | None = Field(default=None, description="The URL being paid for, for the log.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description=(
+            "Optional unique identifier for this payment attempt. "
+            "Using the same idempotency key for multiple requests with the same parameters "
+            "will return the same transaction ID without double-recording the payment. "
+            "This enables idempotent payment requests to prevent duplicates from concurrent requests."
+        ),
+    )
 
 
 class X402Prepared(BaseModel):
@@ -126,10 +153,14 @@ class X402Prepared(BaseModel):
 class X402AuthorizeRequest(BaseModel):
     agent_public_key: str
     pay_to: str
-    amount: str
+    amount: str = Field(pattern=r"^[1-9][0-9]*$", max_length=78)
     asset: str
-    resource: str | None = None
+    resource: AnyHttpUrl | None = Field(default=None, max_length=2048)
     spend_auth_entry_xdr: str = Field(description="The signed check_and_record_spend entry from /relay/x402/prepare.")
+    idempotency_key: str | None = Field(
+        default=None,
+        description="Optional unique identifier matching the /relay/x402/prepare request. Used for idempotent requests.",
+    )
 
 
 class X402AuthorizeResponse(BaseModel):
@@ -138,9 +169,20 @@ class X402AuthorizeResponse(BaseModel):
     contract_tx_hash: str | None = Field(
         default=None, description="Tx hash of the on-chain check_and_record_spend call that recorded this spend."
     )
+    settlement_tx_hash: str | None = Field(
+        default=None, description="Tx hash of the x402 settlement transaction, once reported by the client."
+    )
     spent_today: float | None = None
     remaining_today: float | None = None
     resource_url: str | None = Field(default=None, description="Sanitized URL of the x402 resource paid for (query secrets stripped).")
+
+
+class X402SettlementRequest(BaseModel):
+    transaction_id: str = Field(description="The approved transaction row returned by /relay/x402/authorize.")
+    settlement_tx_hash: str | None = Field(
+        default=None,
+        description="Stellar tx hash (64 hex characters) of the x402 settlement transaction reported by the facilitator.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -151,19 +193,47 @@ class X402AuthorizeResponse(BaseModel):
 class TransactionOut(BaseModel):
     id: str
     agent: str | None
+    agent_label: str | None = Field(default=None, description="Optional server-side display label for the agent.")
     destination: str
     token: str
-    amount: float
+    amount: str = Field(description="Amount in the token's smallest unit, as a decimal string (exact).")
     status: PaymentStatus
     rejection_reason: RejectionReason | None
     detail: str | None
     payment_tx_hash: str | None
     contract_tx_hash: str | None
-    resource_url: str | None = None
+    idempotency_key: str | None
     source: Literal["relay", "sync"]
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _amount_as_string(cls, value):
+        # Stored as exact integer (stroops). Serialize as string to avoid
+        # JSON float precision loss for values > 2^53.
+        if value is None:
+            return value
+        return str(int(value))
+
+
+class AgentLabelRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=AGENT_LABEL_MAX_LENGTH, description="Human-readable agent label.")
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def sanitize_label(cls, value: object) -> object:
+        if isinstance(value, str):
+            if len(value) > AGENT_LABEL_MAX_LENGTH:
+                raise ValueError(f"Label must be at most {AGENT_LABEL_MAX_LENGTH} characters.")
+            value = "".join(char for char in value.strip() if unicodedata.category(char) not in {"Cc", "Cf"})
+        return value
+
+
+class AgentLabelOut(BaseModel):
+    agent: str
+    label: str
 
 
 class Page(BaseModel):
@@ -183,14 +253,14 @@ class SpendSummary(BaseModel):
     period_start: datetime = Field(description="Start of the current UTC day.")
     period_end: datetime = Field(description="End of the current UTC day.")
     token: str
-    total_spent: float = Field(description="spent_today, per the contract's get_spend_status().")
-    cap: float = Field(description="daily_cap, per the contract's get_policy().")
-    remaining: float = Field(description="remaining_today, per the contract's get_spend_status().")
+    total_spent: str = Field(description="spent_today, per the contract's get_spend_status(), as a decimal string (exact).")
+    cap: str = Field(description="daily_cap, per the contract's get_policy(), as a decimal string (exact).")
+    remaining: str = Field(description="remaining_today, per the contract's get_spend_status(), as a decimal string (exact).")
 
 
 class DestinationSpend(BaseModel):
     destination: str
-    total_spent: float
+    total_spent: str = Field(description="Total approved spend to this destination, as a decimal string (exact).")
     payment_count: int
 
 
@@ -198,7 +268,7 @@ class StatsBucket(BaseModel):
     period_start: datetime
     approved_count: int
     rejected_count: int
-    approved_amount: float
+    approved_amount: str = Field(description="Sum of approved amounts in this bucket, as a decimal string (exact).")
 
 
 class StatsResponse(BaseModel):
@@ -244,6 +314,45 @@ class PolicyUnavailableDetail(BaseModel):
 
 class PolicyUnavailableResponse(BaseModel):
     detail: PolicyUnavailableDetail
+
+
+class PreviewSpendRequest(BaseModel):
+    agent_public_key: str = Field(description="Stellar address (G...) of the agent whose spend is being simulated.")
+    destination: str = Field(description="Destination Stellar address (G... or C...) to check.")
+    amount: str = Field(description="Amount to simulate, as a decimal string in the token's smallest unit.")
+    token: str = Field(default="native", description="Asset identifier: 'native' for XLM, or a Soroban SEP-41 token contract ID.")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "agent_public_key": "GAGENTEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXA",
+                "destination": "GDESTEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXAMPLEPUBLICKEYEXAMP",
+                "amount": "1000000",
+                "token": "native",
+            }
+        }
+    }
+
+
+class PreviewSpendResponse(BaseModel):
+    outcome: Literal["approved", "rejected"] = Field(description="Whether the contract would approve or reject this spend.")
+    reason: str | None = Field(
+        default=None,
+        description="Contract RejectReason variant name when outcome is 'rejected' (e.g. 'ExceedsPerCallMax').",
+    )
+    spent_today: int | None = Field(default=None, description="Projected spent_today if approved.")
+    remaining_today: int | None = Field(default=None, description="Projected remaining_today if approved.")
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "outcome": "rejected",
+                "reason": "ExceedsPerCallMax",
+                "spent_today": None,
+                "remaining_today": None,
+            }
+        }
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -323,3 +432,12 @@ class ReadinessCheck(BaseModel):
 class ReadinessResponse(BaseModel):
     status: Literal["ready", "not_ready"]
     checks: dict[str, ReadinessCheck] = Field(description="One entry per dependency: database, rpc, contract.")
+
+
+class VersionResponse(BaseModel):
+    version: str = Field(description="Application version.")
+    commit_sha: str | None = Field(
+        default=None,
+        description="Git commit SHA of the running build (from GIT_COMMIT_SHA), or null if unset.",
+    )
+    python_version: str = Field(description="Python runtime version.")

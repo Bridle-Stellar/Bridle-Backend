@@ -10,11 +10,50 @@ to read.
 import enum
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
-from sqlalchemy import DateTime, Enum, Float, Index, String, Text
+from sqlalchemy import DateTime, Enum, Float, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+
+AGENT_LABEL_MAX_LENGTH = 64
+
+
+class StroopAmount(TypeDecorator):
+    """Exact integer token amount (stroops/smallest unit).
+
+    Stored as Numeric(38, 0) so values above 2^53 keep full precision on all
+    backends. Binds/returns as Python int (never float) to avoid JS/SQLite
+    float rounding.
+    """
+
+    impl = Numeric(38, 0)
+    cache_ok = True
+
+    def bind_processor(self, dialect):
+        # Bypass Numeric's default processor which can route through float and
+        # lose precision for integers > 2^53 (notably on SQLite).
+        def process(value):
+            if value is None:
+                return None
+            if isinstance(value, float):
+                raise TypeError("amount must be an integer, not float")
+            return int(value)
+
+        return process
+
+    def result_processor(self, dialect, coltype):
+        def process(value):
+            if value is None:
+                return None
+            # value may be int (sqlite) or Decimal (postgres numeric).
+            if isinstance(value, float):
+                # Should not happen given bind_processor, but avoid silent loss.
+                return int(Decimal(str(value)))
+            return int(value)
+
+        return process
 
 
 def _uuid() -> str:
@@ -53,6 +92,9 @@ class Transaction(Base):
     and the sync worker (backfilling spends that happened on-chain without
     going through this backend, e.g. manual contract calls during testing).
     `source` distinguishes the two so the log stays honest about provenance.
+
+    The /relay endpoint uses idempotency keys to prevent duplicate records
+    when the same payment request arrives concurrently.
     """
 
     __tablename__ = "transactions"
@@ -65,7 +107,7 @@ class Transaction(Base):
     agent: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     destination: Mapped[str] = mapped_column(String(64), index=True)
     token: Mapped[str] = mapped_column(String(64), index=True)
-    amount: Mapped[float] = mapped_column(Float)
+    amount: Mapped[int] = mapped_column(StroopAmount)
 
     status: Mapped[PaymentStatus] = mapped_column(Enum(PaymentStatus), index=True)
     rejection_reason: Mapped[str | None] = mapped_column(Enum(RejectionReason), nullable=True)
@@ -79,9 +121,10 @@ class Transaction(Base):
     # Hash of the on-chain check_and_record_spend invocation, when one was made.
     contract_tx_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
-    # Sanitized URL of the resource being paid for (e.g. x402 API URL, with
-    # query secrets stripped). Null for non-x402 or backfilled rows.
-    resource_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Idempotency key provided by the client to prevent duplicate records
+    # for the same payment attempt. Unique constraint prevents concurrent
+    # identical requests from creating multiple rows.
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True, unique=True)
 
     source: Mapped[str] = mapped_column(String(16), default="relay")  # "relay" | "sync"
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
@@ -89,7 +132,17 @@ class Transaction(Base):
     __table_args__ = (
         Index("ix_transactions_status_created_at", "status", "created_at"),
         Index("ix_transactions_destination_created_at", "destination", "created_at"),
+        UniqueConstraint("contract_tx_hash", name="uq_transactions_contract_tx_hash"),
     )
+
+
+class AgentLabel(Base):
+    """Optional server-side display label for a registered agent address."""
+
+    __tablename__ = "agent_labels"
+
+    agent: Mapped[str] = mapped_column(String(64), primary_key=True)
+    label: Mapped[str] = mapped_column(String(AGENT_LABEL_MAX_LENGTH))
 
 
 class ContractEvent(Base):
@@ -103,11 +156,14 @@ class ContractEvent(Base):
     __tablename__ = "contract_events"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    tx_hash: Mapped[str] = mapped_column(String(64))
     ledger: Mapped[int] = mapped_column(index=True)
     event_type: Mapped[str] = mapped_column(String(64), index=True)
     topic: Mapped[str] = mapped_column(String(256))
     data: Mapped[str] = mapped_column(Text)  # JSON-encoded event payload
     ingested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (UniqueConstraint("tx_hash", "ledger", "event_type", "topic", name="uq_contract_events_source"),)
 
 
 class SyncCursor(Base):

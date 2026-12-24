@@ -24,6 +24,7 @@ security boundary.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -58,6 +59,8 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class MCPSettings:
+    """The server's configuration. The module docstring lists the environment variables."""
+
     relay_url: str
     api_key: str | None = None
     enable_payments: bool = False
@@ -67,6 +70,7 @@ class MCPSettings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> MCPSettings:
+        """Read and validate the settings. Raises ConfigError if they are incomplete."""
         settings = cls(
             relay_url=env.get("BRIDLE_RELAY_URL", "").strip(),
             api_key=env.get("BRIDLE_API_KEY") or None,
@@ -79,6 +83,8 @@ class MCPSettings:
         return settings
 
     def validate(self) -> None:
+        """Raise ConfigError unless the relay URL is http(s) and, when payments
+        are on, the agent key, contract and network are all set."""
         if not self.relay_url.startswith(("http://", "https://")):
             raise ConfigError("BRIDLE_RELAY_URL must be set to the relay's http(s) URL.")
         if self.enable_payments:
@@ -136,6 +142,19 @@ def build_server(
     ) -> dict:
         return await _call(tools.list_transactions(status, limit))
 
+    @server.resource(
+        "bridle://status",
+        name="status",
+        title="Current Bridle spending status",
+        description="Current on-chain spending policy, kill switch state, and today's remaining budget.",
+        mime_type="application/json",
+    )
+    async def status_resource() -> str:
+        try:
+            return json.dumps(await tools.get_policy())
+        except BridleToolError as exc:
+            raise ResourceError(str(exc)) from exc
+
     if not tools.payments_enabled:
         return server
 
@@ -166,6 +185,7 @@ async def _call(coro: Coroutine[Any, Any, dict]) -> dict:
 
 
 def main() -> None:
+    """Entry point of the `bridle-mcp` command: serve over stdio, configured from the environment."""
     try:
         settings = MCPSettings.from_env()
     except ConfigError as exc:
