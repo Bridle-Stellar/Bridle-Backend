@@ -567,6 +567,11 @@ request:
 - **sdk api reference**: builds the SDK's API docs from its docstrings with pdoc
   and uploads them as the `sdk-api-reference` artifact.
 - **dependency audit**: `pip-audit` against both lock files.
+- **docker image**: builds the `Dockerfile` with layer caching, runs the
+  container against a stub Soroban RPC (`scripts/stub_soroban_rpc.py`), and
+  fails unless `GET /health` and `GET /ready` answer 200. A broken `COPY`,
+  a runtime dependency missing from `requirements.lock`, or a bad `CMD`
+  fails here instead of at deploy time.
 
 ### Dependencies
 

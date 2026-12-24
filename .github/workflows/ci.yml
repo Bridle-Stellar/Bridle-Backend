@@ -147,3 +147,56 @@ jobs:
         run: |
           pip-audit --disable-pip --require-hashes -r requirements.lock
           pip-audit --disable-pip --require-hashes -r requirements-dev.lock
+
+  docker:
+    # The other jobs never build the Dockerfile, so a broken COPY, a runtime
+    # dependency missing from requirements.lock, or a bad CMD would only show
+    # up at deploy time. Build the image, run it, and probe it for real.
+    name: docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: bridle-backend:ci
+          # The hash-pinned dependency install is the slow layer; reuse it.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test the running image
+        env:
+          # StrKey-valid placeholder: /ready checks the address format, not
+          # that a contract is deployed.
+          CONTRACT_ID: CAICNEKY4YT7M2K56RTI47WBFAUE2KZRKHZIYPFPQWGB23DDERZJVUK5
+        run: |
+          # /ready calls getNetwork on SOROBAN_RPC_URL, so give the container
+          # a stub that answers it without touching a real network.
+          python3 scripts/stub_soroban_rpc.py --port 18000 > /tmp/stub-rpc.log 2>&1 &
+          # --network host: the stub and uvicorn share 127.0.0.1.
+          docker run --detach --name bridle --network host \
+            --env SOROBAN_RPC_URL=http://127.0.0.1:18000 \
+            --env BRIDLE_CONTRACT_ID="$CONTRACT_ID" \
+            --env SYNC_WORKER_ENABLED=false \
+            bridle-backend:ci
+          for _ in $(seq 1 60); do
+            code=$(curl --silent --output /tmp/ready.json --write-out '%{http_code}' http://127.0.0.1:8000/ready || true)
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          cat /tmp/ready.json || true
+          python3 - <<'PY'
+          import json
+
+          body = json.load(open("/tmp/ready.json"))
+          assert body["status"] == "ready", body
+          assert all(check["ok"] for check in body["checks"].values()), body
+          PY
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+      - name: Container logs
+        if: failure()
+        run: |
+          docker logs bridle || true
+          cat /tmp/stub-rpc.log || true

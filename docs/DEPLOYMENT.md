@@ -27,6 +27,8 @@ curl -s localhost:8000/ready
 
 The image:
 
+- is built and smoke-tested in CI on every PR (the `docker` job builds it,
+  starts it against a stub Soroban RPC and checks `/health` and `/ready`);
 - installs `requirements.lock` with `--require-hashes`;
 - runs as an unprivileged user (uid/gid 10001), never root;
 - supports a read-only root filesystem (`--read-only` / `read_only: true`);
