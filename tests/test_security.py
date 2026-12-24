@@ -5,12 +5,14 @@ app/logging_config.py).
 
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import Request, Response
 from pydantic import ValidationError
 from stellar_sdk import Keypair
 
+from app.database import get_db
 from app.deps import get_app_settings
 from app.logging_config import JsonFormatter, RedactingFilter, redact
 from app.main import app

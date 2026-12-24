@@ -2,10 +2,12 @@
 API key authentication, rate limiting and response security headers.
 
 Authentication: protected routes (/relay/*, /transactions/*) require an
-`X-API-Key` header. The service holds only SHA-256 digests of valid keys
-(settings.bridle_api_keys). An incoming key is hashed and compared against
-every configured digest with hmac.compare_digest, so the comparison takes
-the same time whether or not, and wherever, it matches.
+`X-API-Key` header. Keys can be stored in the database (api_keys table)
+with optional expiry and usage tracking, or in settings.bridle_api_keys
+(environment digests, for backward compatibility). An incoming key is
+hashed and compared against configured/stored digests with
+hmac.compare_digest, so the comparison takes the same time whether or not,
+and wherever, it matches. Expired keys are rejected.
 
 Scopes: each key carries one of three scopes, configured via
 BRIDLE_API_KEY_SCOPES (see app/config.py). The default scope for any key
@@ -44,11 +46,15 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import APIKeyHeader
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.database import get_db
 from app.deps import get_app_settings
 from app.logging_config import bind_log_context
 
@@ -194,6 +200,7 @@ async def require_api_key(
     request: Request,
     presented: str | None = Depends(_api_key_header),
     settings: Settings = Depends(get_app_settings),
+    db: AsyncSession = Depends(get_db),
 ) -> str | None:
     """Returns the caller's key id, or None when auth is disabled.
 
@@ -220,6 +227,15 @@ async def require_api_key(
             headers={"WWW-Authenticate": API_KEY_HEADER},
         )
 
+    # Check if key has expired
+    if not await check_api_key_expiry(digest, db):
+        logger.warning("Rejected request with expired API key")
+        raise HTTPException(
+            status_code=401,
+            detail={"error": "unauthorized", "message": "API key has expired."},
+            headers={"WWW-Authenticate": API_KEY_HEADER},
+        )
+
     kid = key_id(digest)
     scope = resolve_key_scope(digest, settings.api_key_scope_map)
     request.state.key_scope = scope
@@ -229,6 +245,13 @@ async def require_api_key(
         if retry_after is not None:
             logger.warning("Rate limit exceeded", extra={"scope": "api_key"})
             raise _too_many(retry_after, "API key")
+
+    # Update last_used_at asynchronously; don't block request on slow DB
+    try:
+        await update_api_key_last_used(digest, db)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Failed to update last_used_at: %s", exc)
+
     return kid
 
 

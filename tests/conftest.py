@@ -364,3 +364,10 @@ async def client(session_factory, fake_client):
         yield ac
 
     app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def db(session_factory):
+    """Direct database session for tests that need to set up data."""
+    async with session_factory() as session:
+        yield session
