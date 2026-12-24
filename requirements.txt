@@ -10,7 +10,7 @@ aiosqlite>=0.20,<1
 # Optional: Postgres support. Install with: pip install -e ".[postgres]"
 asyncpg>=0.29,<1
 # >=15: first release that decodes SOROBAN_CREDENTIALS_ADDRESS_V2 auth entries.
-stellar-sdk[aiohttp]>=15.0.0,<18
+stellar-sdk[aiohttp]>=17.0.2,<18
 httpx>=0.27,<1
 alembic>=1.13,<2
 prometheus-client>=0.20,<1
