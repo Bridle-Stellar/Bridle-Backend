@@ -7,6 +7,10 @@ Human-written reference for all routes in `app/routers/`. For error codes, rejec
 - **Public (no API key):** `GET /health`, `GET /ready`
 - **Protected:** All other routes require an API key via `X-API-Key: <key>` or `Authorization: Bearer <key>` (when API key auth is enabled).
 
+## Response headers
+
+All responses carry `X-Content-Type-Options: nosniff`, and all except the API docs carry `Cache-Control: no-store`. See the README's "Security headers".
+
 ---
 
 ## Meta & Health (`app/routers/health.py`, `app/routers/metrics.py`)

@@ -329,8 +329,126 @@ def test_event_data_holds_no_address_objects():
     # json.dumps in the sync worker would raise on a stellar_sdk Address.
     import json
 
-    for fixture, *_ in ALL_EVENT_FIXTURES:
-        event = _decode_fixture(fixture)
+    for raw in (real.EVENT_SPEND_APPROVED, real.EVENT_SPEND_REJECTED_PER_CALL, real.EVENT_ALLOWLIST_ENTRY_ADDED):
+        event = decode_raw_event(*raw)
+        assert event is not None
         json.dumps(event.data)
         assert "Address" not in event.topic
         assert not any(isinstance(v, Address) for v in event.data.values())
+
+
+# -- forward compatibility: unknown events & extra fields -------------------------------
+
+
+def test_unknown_event_is_skipped_with_warning_log(caplog):
+    import logging
+
+    topics = [scval.to_symbol("future_v2_event").to_xdr(), scval.to_address(real.AGENT).to_xdr()]
+    value = _map(new_field=scval.to_int128(42)).to_xdr()
+
+    with caplog.at_level(logging.WARNING, logger="bridle.soroban_client"):
+        event = decode_raw_event(999_001, "tx_unknown_1", topics, value)
+
+    assert event is None
+    assert any("future_v2_event" in rec.message for rec in caplog.records)
+
+
+def test_unknown_event_with_non_map_value_does_not_raise(caplog):
+    import logging
+
+    topics = [scval.to_symbol("future_void_event").to_xdr()]
+    value = scval.to_void().to_xdr()
+
+    with caplog.at_level(logging.WARNING, logger="bridle.soroban_client"):
+        event = decode_raw_event(999_002, "tx_unknown_2", topics, value)
+
+    assert event is None
+    assert any("future_void_event" in rec.message for rec in caplog.records)
+
+
+def test_event_with_empty_topics_is_skipped_with_warning(caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="bridle.soroban_client"):
+        event = decode_raw_event(999_003, "tx_empty_topics", [], scval.to_void().to_xdr())
+
+    assert event is None
+    assert caplog.records
+
+
+def test_known_event_tolerates_extra_topics_and_extra_data_fields():
+    import json
+
+    ledger, tx_hash, orig_topics, _ = real.EVENT_SPEND_APPROVED
+    extra_topics = [*orig_topics, scval.to_symbol("v2_channel").to_xdr(), scval.to_address(real.OWNER).to_xdr()]
+    extra_value = _map(
+        amount=scval.to_int128(500_000_000),
+        remaining_today=scval.to_int128(9_500_000_000),
+        spent_today=scval.to_int128(500_000_000),
+        token=scval.to_address(real.TOKEN),
+        memo=scval.to_string("invoice-42"),
+        auditor=scval.to_address(real.OWNER),
+    ).to_xdr()
+
+    event = decode_raw_event(ledger, tx_hash, extra_topics, extra_value)
+
+    assert event is not None
+    assert event.event_type == "spend_approved"
+    assert event.topic == f"spend_approved.{real.AGENT}.{real.MERCHANT}.v2_channel.{real.OWNER}"
+    assert event.data["amount"] == 500_000_000
+    assert event.data["token"] == real.TOKEN
+    assert event.data["memo"] == "invoice-42"
+    assert event.data["auditor"] == real.OWNER
+    json.dumps(event.data)
+
+
+def test_struct_parsers_tolerate_extra_fields():
+    snapshot = _parse_policy_snapshot(_map(**_valid_policy_fields(schema_version=scval.to_uint32(2))))
+    assert snapshot.owner == real.OWNER
+    assert snapshot.kill_switch_active is False
+
+    status = _parse_spend_status(
+        _map(
+            daily_cap=scval.to_int128(100),
+            period_start=scval.to_uint64(1791417600),
+            remaining_today=scval.to_int128(80),
+            spent_today=scval.to_int128(20),
+            extra_counter=scval.to_uint32(7),
+        )
+    )
+    assert status.spent_today == 20
+    assert status.remaining_today == 80
+
+
+async def test_fetch_new_events_skips_unknown_and_keeps_known(caplog):
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.config import Settings
+    from app.services.soroban_client import SorobanContractClient
+
+    ledger, tx_hash, topics, value = real.EVENT_SPEND_APPROVED
+    raw_unknown = SimpleNamespace(
+        ledger=ledger,
+        transaction_hash="tx_unknown",
+        topic=[scval.to_symbol("v2_audit_ping").to_xdr()],
+        value=scval.to_void().to_xdr(),
+    )
+    raw_known = SimpleNamespace(
+        ledger=ledger,
+        transaction_hash=tx_hash,
+        topic=[*topics, scval.to_symbol("extra_tag").to_xdr()],
+        value=value,
+    )
+
+    client = SorobanContractClient(Settings(bridle_contract_id="C" + "A" * 55))
+    client._server = SimpleNamespace(get_events=AsyncMock(return_value=SimpleNamespace(events=[raw_unknown, raw_known])))
+
+    with caplog.at_level(logging.WARNING, logger="bridle.soroban_client"):
+        events = await client.fetch_new_events(start_ledger=ledger)
+
+    assert len(events) == 1
+    assert events[0].event_type == "spend_approved"
+    assert events[0].tx_hash == tx_hash
+    assert any("v2_audit_ping" in rec.message for rec in caplog.records)

@@ -65,6 +65,24 @@ Point your existing payment call at `BridleClient.pay()` instead of
 calling the destination directly, and handle `BridleRejected` the way
 you'd handle any other payment decline.
 
+## API reference
+
+Every public class and function, generated from the docstrings with
+[pdoc](https://pdoc.dev). CI builds it on every pull request and push to
+`main`: open a [CI run](https://github.com/Bridle-Stellar/Bridle-Backend/actions/workflows/ci.yml)
+and download the `sdk-api-reference` artifact. To build it yourself, from
+`sdk/`:
+
+```bash
+pip install ".[docs,mcp,langchain]"
+pdoc -d google -o api-docs bridle_sdk bridle_sdk.client bridle_sdk.exceptions bridle_sdk.x402 \
+  bridle_sdk.tools bridle_sdk.mcp_server bridle_sdk.integrations.langchain
+```
+
+Then open `api-docs/index.html`. The CrewAI adapter is left out because
+`crewai` and `mcp` can't be installed together; its `bridle_tools()` takes
+the same arguments as the LangChain one.
+
 ## Paying x402 APIs
 
 `client.fetch(url)` (or `await client.fetch_async(url)`) calls an API. If

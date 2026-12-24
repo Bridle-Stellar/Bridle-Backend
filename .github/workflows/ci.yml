@@ -104,6 +104,34 @@ jobs:
           python -m pytest -p no:cacheprovider
           tests/test_agent_tools.py tests/test_integration_langchain.py tests/test_integration_crewai.py
 
+  sdk-docs:
+    # Builds the SDK's API reference from its docstrings. `ruff check` in the
+    # backend job fails if a public SDK function has none.
+    name: sdk api reference
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the SDK with the docs extra
+        # Not crewai: it cannot be installed together with mcp.
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[docs,mcp,langchain]"
+      - name: Build
+        # Listed one by one: pdoc skips submodules that __all__ leaves out.
+        run: |
+          pdoc -d google -o api-docs bridle_sdk bridle_sdk.client bridle_sdk.exceptions bridle_sdk.x402 \
+            bridle_sdk.tools bridle_sdk.mcp_server bridle_sdk.integrations.langchain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-api-reference
+          path: sdk/api-docs/
+
   audit:
     name: dependency audit
     runs-on: ubuntu-latest

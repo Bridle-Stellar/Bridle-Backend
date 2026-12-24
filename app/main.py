@@ -18,7 +18,7 @@ from app.config import get_settings
 from app.database import init_db
 from app.logging_config import REQUEST_ID_HEADER, configure_logging, request_context_middleware
 from app.routers import health, metrics, policy, relay, transactions, x402
-from app.security import RateLimiters, limit_by_ip, log_startup_security_warnings, require_api_key
+from app.security import RateLimiters, limit_by_ip, log_startup_security_warnings, require_api_key, security_headers_middleware
 from app.services.policy_cache import PolicyStateCache
 from app.services.soroban_client import SorobanContractClient
 from app.services.sync_worker import SyncWorker
@@ -66,8 +66,9 @@ app = FastAPI(
 
 app.state.rate_limiters = RateLimiters(_settings)
 
-# Registered before CORS so CORS is the outermost layer and its headers are
-# also on 401/429 responses.
+# The last one registered is the outermost. CORS wraps the request context so
+# its headers are also on 401/429 responses; the security headers wrap CORS so
+# they are also on the preflight responses CORS answers itself.
 app.middleware("http")(request_context_middleware)
 app.add_middleware(
     CORSMiddleware,
@@ -76,6 +77,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=[REQUEST_ID_HEADER, "Retry-After"],
 )
+app.middleware("http")(security_headers_middleware)
 
 # Order matters: the per-IP limit runs before the key check, so guessing
 # keys is rate limited too.

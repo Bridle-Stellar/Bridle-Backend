@@ -30,6 +30,7 @@ rationale carried over from the contract's README.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -43,6 +44,8 @@ from stellar_sdk.soroban_server_async import SorobanServerAsync
 
 from app.config import Settings
 from app.metrics import TimedRpc
+
+logger = logging.getLogger("bridle.soroban_client")
 
 # --- Confirmed contract function names -------------------------------------------
 CONTRACT_FN_INITIALIZE = "initialize"
@@ -74,6 +77,22 @@ EVENT_AGENT_REMOVED = "agent_removed"
 EVENT_OWNERSHIP_TRANSFER_PROPOSED = "ownership_transfer_proposed"
 EVENT_OWNERSHIP_TRANSFER_CANCELLED = "ownership_transfer_cancelled"
 EVENT_OWNERSHIP_TRANSFERRED = "ownership_transferred"
+
+KNOWN_CONTRACT_EVENTS: frozenset[str] = frozenset(
+    {
+        EVENT_SPEND_APPROVED,
+        EVENT_SPEND_REJECTED,
+        EVENT_DAILY_CAP_UPDATED,
+        EVENT_PER_CALL_MAX_UPDATED,
+        EVENT_KILL_SWITCH_TOGGLED,
+        EVENT_ALLOWLIST_ENTRY_ADDED,
+        EVENT_ALLOWLIST_ENTRY_REMOVED,
+        EVENT_AGENT_ADDED,
+        EVENT_AGENT_REMOVED,
+        EVENT_OWNERSHIP_TRANSFER_PROPOSED,
+        EVENT_OWNERSHIP_TRANSFERRED,
+    }
+)
 
 # --- Contract RejectReason variants (docs/INTERFACE.md, "RejectReason") ----------
 CONTRACT_REJECT_REASONS = (
@@ -258,7 +277,12 @@ class SorobanContractClient:
             filters=[EventFilter(type=EventFilterType.CONTRACT, contractIds=[self._contract_id])],
             limit=limit,
         )
-        return [decode_raw_event(e.ledger, e.transaction_hash, e.topic, e.value) for e in response.events]
+        events: list[RawContractEvent] = []
+        for e in response.events:
+            decoded = decode_raw_event(e.ledger, e.transaction_hash, e.topic, e.value)
+            if decoded is not None:
+                events.append(decoded)
+        return events
 
     # -- Agent-authorized spend flow -----------------------------------------------
     # See app/routers/relay.py for the two-step exchange these support: the
@@ -489,11 +513,19 @@ def _find_unsigned_entry_for(entries: list[str], authorizer: str) -> str | None:
     return None
 
 
-def decode_raw_event(ledger: int, tx_hash: str, topic_xdr_list: list, value_xdr) -> RawContractEvent:
-    """One getEvents entry (base64 topic/value XDR) -> RawContractEvent."""
+def decode_raw_event(ledger: int, tx_hash: str, topic_xdr_list: list, value_xdr) -> RawContractEvent | None:
+    """One getEvents entry (base64 topic/value XDR) -> RawContractEvent.
+
+    Unknown event types (e.g. from a newer contract version) are logged and
+    skipped (returns None) rather than raising. Known events with extra
+    topics or extra data fields are decoded normally."""
+    event_type = _decode_topic0(topic_xdr_list)
+    if event_type not in KNOWN_CONTRACT_EVENTS:
+        logger.warning("Skipping unknown contract event %r at ledger %d (tx %s)", event_type, ledger, tx_hash)
+        return None
     return RawContractEvent(
         ledger=ledger,
-        event_type=_decode_topic0(topic_xdr_list),
+        event_type=event_type,
         topic=_decode_topic(topic_xdr_list),
         data=_decode_event_value(value_xdr),
         tx_hash=tx_hash,
