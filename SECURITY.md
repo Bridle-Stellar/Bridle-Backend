@@ -29,9 +29,11 @@ Include whatever you have:
 
 ## What to expect
 
-- Acknowledgement within 3 days.
+These are targets for a small project, not guarantees:
+
+- Acknowledgement within 7 days.
 - An initial assessment (confirmed, needs more info, or not an issue)
-  within 7 days.
+  within 14 days of the report.
 - For confirmed issues, we'll agree a disclosure timeline with you, fix it,
   and credit you in the advisory unless you'd rather stay anonymous.
 
@@ -73,8 +75,6 @@ Out of scope:
 - Bridle Frontend. Report that in its own repo.
 - Bugs in stellar-sdk, Soroban RPC, or Stellar itself. Report those
   upstream.
-- The `/transactions/*` read endpoints having no auth or rate limiting.
-  That's a known gap, tracked as a public issue.
 - The documented design choice that the relayer decides which spends to
   *ask* the agent to sign.
 - Throwaway testnet keys and balances, including ones the integration
@@ -82,4 +82,13 @@ Out of scope:
 
 ## Supported versions
 
-Only `main` is supported. There is no mainnet deployment.
+The backend and its SDK (`bridle-sdk`) are versioned together; see the
+[CHANGELOG](CHANGELOG.md).
+
+| Version | Receives security fixes |
+| --- | --- |
+| `main` (0.2.0, unreleased) | Yes |
+| 0.1 and earlier commits | No |
+
+Fixes land on `main` and are not backported. There is no mainnet
+deployment.

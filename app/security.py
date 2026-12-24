@@ -1,11 +1,21 @@
 """
-API key authentication and rate limiting.
+API key authentication, rate limiting and response security headers.
 
 Authentication: protected routes (/relay/*, /transactions/*) require an
 `X-API-Key` header. The service holds only SHA-256 digests of valid keys
 (settings.bridle_api_keys). An incoming key is hashed and compared against
 every configured digest with hmac.compare_digest, so the comparison takes
 the same time whether or not, and wherever, it matches.
+
+Scopes: each key carries one of three scopes, configured via
+BRIDLE_API_KEY_SCOPES (see app/config.py). The default scope for any key
+not explicitly listed there is ``read``, i.e. least privilege. Use
+``require_scope()`` as a FastAPI dependency to enforce a scope on a router
+or route; a scope mismatch returns 403.
+
+  read   — read-only endpoints: GET /transactions/*, GET /metrics
+  relay  — relay endpoints (/relay/*, /relay/x402/*) plus read
+  admin  — policy write routes plus everything relay and read can do
 
 Rate limiting: two token buckets, one per client IP (every route except
 /health and /ready) and one per API key (protected routes). Over the limit
@@ -24,6 +34,7 @@ Generate a new key and the digest to configure:
 
 from __future__ import annotations
 
+import enum
 import hashlib
 import hmac
 import logging
@@ -31,10 +42,10 @@ import math
 import secrets
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import APIKeyHeader
 
 from app.config import Settings
@@ -50,6 +61,31 @@ API_KEY_HEADER = "X-API-Key"
 _api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False, description="API key issued by the operator of this Bridle instance.")
 
 
+# -- scopes -------------------------------------------------------------------------
+
+
+class KeyScope(str, enum.Enum):
+    """Permission levels for API keys, ordered from least to most privileged.
+
+    read   — read-only access: GET /transactions/*, GET /metrics
+    relay  — payment relay: /relay/* and /relay/x402/* (implies read)
+    admin  — policy write routes: POST /policy/* (implies relay and read)
+    """
+
+    READ = "read"
+    RELAY = "relay"
+    ADMIN = "admin"
+
+    def satisfies(self, required: KeyScope) -> bool:
+        """Return True if this scope is at least as permissive as *required*."""
+        _order = [KeyScope.READ, KeyScope.RELAY, KeyScope.ADMIN]
+        return _order.index(self) >= _order.index(required)
+
+
+# Default scope assigned to any key not listed in BRIDLE_API_KEY_SCOPES.
+DEFAULT_SCOPE = KeyScope.READ
+
+
 def hash_api_key(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
@@ -60,14 +96,21 @@ def key_id(digest: str) -> str:
 
 
 def match_api_key(presented: str, digests: list[str]) -> str | None:
-    """Digest of the matching configured key, or None. Checks every digest
-    so the time taken does not depend on which one matched."""
+    """Digest of the matching configured key, or None. Uses hmac.compare_digest for
+    constant-time comparison to prevent timing attacks. Checks every digest in the
+    list so the comparison time does not depend on which one matched or whether
+    any matched."""
     presented_digest = hash_api_key(presented)
     found: str | None = None
     for digest in digests:
         if hmac.compare_digest(presented_digest, digest):
             found = digest
     return found
+
+
+def resolve_key_scope(digest: str, scope_map: dict[str, KeyScope]) -> KeyScope:
+    """Return the scope configured for *digest*, or DEFAULT_SCOPE if not listed."""
+    return scope_map.get(digest, DEFAULT_SCOPE)
 
 
 # -- rate limiting ------------------------------------------------------------------
@@ -155,8 +198,13 @@ async def require_api_key(
     """Returns the caller's key id, or None when auth is disabled.
 
     The key may also arrive as `Authorization: Bearer <key>`, which is what
-    Prometheus' scrape `authorization` setting sends."""
+    Prometheus' scrape `authorization` setting sends.
+
+    When auth is enabled the matched key's scope is stored on
+    ``request.state.key_scope`` for downstream ``require_scope`` checks.
+    """
     if settings.bridle_auth_disabled:
+        request.state.key_scope = KeyScope.ADMIN
         return None
     if not presented:
         scheme, _, credentials = request.headers.get("Authorization", "").partition(" ")
@@ -173,6 +221,8 @@ async def require_api_key(
         )
 
     kid = key_id(digest)
+    scope = resolve_key_scope(digest, settings.api_key_scope_map)
+    request.state.key_scope = scope
     bind_log_context(api_key_id=kid)
     if settings.rate_limit_enabled:
         retry_after = _limiters(request).per_key.hit(kid)
@@ -180,6 +230,21 @@ async def require_api_key(
             logger.warning("Rate limit exceeded", extra={"scope": "api_key"})
             raise _too_many(retry_after, "API key")
     return kid
+
+
+# -- response headers ---------------------------------------------------------------
+
+# The API docs hold no caller data. Everything else, including routes added
+# later, is no-store unless the route sets its own Cache-Control.
+_CACHEABLE_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+
+
+async def security_headers_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.url.path not in _CACHEABLE_PATHS:
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 def log_startup_security_warnings(settings: Settings) -> None:
