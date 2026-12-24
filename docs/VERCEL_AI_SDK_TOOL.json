@@ -1,0 +1,46 @@
+{
+  "name": "bridle_prepare_payment",
+  "description": "Prepare a guarded Stellar payment for signing. The Bridle API returns unsigned Soroban authorization entries.",
+  "inputSchema": {
+    "type": "object",
+    "required": [
+      "agent_public_key",
+      "destination",
+      "amount",
+      "token"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "agent_public_key": {
+        "type": "string",
+        "description": "Stellar address (G...) of the registered agent making this payment."
+      },
+      "destination": {
+        "type": "string",
+        "description": "Destination Stellar address (G...) receiving funds."
+      },
+      "amount": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]*$",
+        "description": "Positive decimal amount in the token's smallest unit."
+      },
+      "token": {
+        "type": "string",
+        "description": "Native XLM as \"native\", or a SEP-41 token contract ID."
+      },
+      "resource": {
+        "type": "string",
+        "description": "Optional identifier of what is being paid for."
+      }
+    }
+  },
+  "http": {
+    "method": "POST",
+    "path": "/relay/prepare",
+    "headers": {
+      "Accept": "application/json",
+      "Content-Type": "application/json",
+      "X-API-Key": "${BRIDLE_API_KEY}"
+    }
+  }
+}

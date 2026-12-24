@@ -459,6 +459,14 @@ registered with Bridle Contract — see "Auth model" above for why the SDK
 needs it and what it does with it (signs locally, never transmits it).
 See `sdk/README.md` for the async variant and install instructions.
 
+### Vercel AI SDK
+
+JavaScript and TypeScript agents can use the HTTP API without the Python SDK.
+The JSON tool descriptor and an executable `tool()` example are in
+[docs/VERCEL_AI_SDK.md](docs/VERCEL_AI_SDK.md). The descriptor publishes
+`POST /relay/prepare` only; private signing keys stay in the trusted signing
+application and are never sent to the model or stored in the descriptor.
+
 ### Paying x402 APIs
 
 ```python
