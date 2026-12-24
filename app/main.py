@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from stellar_sdk.strkey import StrKey
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.database import init_db
 from app.logging_config import REQUEST_ID_HEADER, configure_logging, request_context_middleware
 from app.routers import health, metrics, policy, relay, transactions, x402

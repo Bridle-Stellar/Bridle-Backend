@@ -128,8 +128,16 @@ class Settings(BaseSettings):
 
     # --- HTTP service -------------------------------------------------------------
     cors_allow_origins: str = Field(
-        default="*",
-        description="Comma-separated list of origins allowed to call this API (e.g. the dashboard's URL).",
+        default="",
+        description=(
+            "Comma-separated list of origins allowed to call this API (e.g. the dashboard's URL). "
+            "Defaults to empty (no cross-origin requests allowed). '*' is refused in production and "
+            "cannot be combined with CORS_ALLOW_CREDENTIALS=true."
+        ),
+    )
+    cors_allow_credentials: bool = Field(
+        default=False,
+        description="Allow credentials (cookies/Authorization headers) on cross-origin requests. Cannot be true when CORS_ALLOW_ORIGINS contains '*'.",
     )
     request_timeout_seconds: float = Field(
         default=8.0,
@@ -222,6 +230,11 @@ class Settings(BaseSettings):
             raise ValueError("SOROBAN_RPC_URL must be a valid HTTP or HTTPS URL.")
         if self.bridle_auth_disabled and self.bridle_env == "production":
             raise ValueError("BRIDLE_AUTH_DISABLED=true is refused when BRIDLE_ENV=production.")
+        if "*" in self.cors_origins_list:
+            if self.cors_allow_credentials:
+                raise ValueError("CORS_ALLOW_ORIGINS cannot contain '*' when CORS_ALLOW_CREDENTIALS=true.")
+            if self.bridle_env == "production":
+                raise ValueError("CORS_ALLOW_ORIGINS='*' is refused when BRIDLE_ENV=production. Set explicit origins.")
         for digest in self.api_key_digests:
             if not _SHA256_HEX.fullmatch(digest):
                 raise ValueError(
