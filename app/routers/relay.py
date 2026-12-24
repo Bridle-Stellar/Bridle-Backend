@@ -12,7 +12,8 @@ and "here's what I signed." The client SDK hides this behind one
   POST /relay/prepare  — declare a payment, get back unsigned entries to sign.
   POST /relay/submit   — submit the signed entries; this is where policy is
                          actually enforced and the transaction outcome is
-                         decided and logged.
+                         decided and logged. Accepts ?dry_run=true to simulate
+                         without submitting or logging.
 
 NOTE ON STATUS CODES: a policy violation is a client error (the request as
 given cannot be authorized under current policy), so /relay/submit returns
@@ -177,7 +178,8 @@ async def prepare_payment(
     description=(
         "Submits the agent-signed authorization entries from /relay/prepare. Checks them against "
         "on-chain policy via check_and_record_spend and, only if approved, submits the SEP-41 "
-        "transfer. Every attempt is logged regardless of outcome."
+        "transfer. Every attempt is logged regardless of outcome. Pass ?dry_run=true to simulate "
+        "the full flow without submitting to the chain or creating a log entry."
     ),
 )
 async def submit_payment(
@@ -207,6 +209,7 @@ async def submit_payment(
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
+        # Log rejection even in dry-run, since it's a client error detected before chain interaction
         tx = await _log(
             db,
             payload.agent_public_key,
@@ -224,6 +227,19 @@ async def submit_payment(
                 db, idem_key, "/relay/submit", request_hash, exc.status_code, {"detail": exc.detail}, settings.idempotency_ttl_seconds
             )
         raise exc
+
+    # Dry-run: skip chain submissions and logging, return simulated approval
+    if dry_run:
+        return RelayPaymentResponse(
+            status=PaymentStatus.APPROVED,
+            transaction_id="",  # dry-run, no transaction logged
+            destination=payload.destination,
+            amount=payload.amount,
+            token=payload.token,
+            dry_run=True,
+            spent_today=policy.spent_today + amount,
+            remaining_today=policy.daily_cap - (policy.spent_today + amount),
+        )
 
     try:
         authorization = await asyncio.wait_for(

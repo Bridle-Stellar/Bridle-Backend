@@ -61,6 +61,7 @@ async def test_approved_payment_end_to_end(client, fake_client):
     assert body["payment_tx_hash"]
     assert body["contract_tx_hash"]
     assert body["spent_today"] == 1_000_000
+    assert body["dry_run"] is False
     assert len(fake_client.spend_calls) == 1
     assert len(fake_client.transfer_calls) == 1
 
