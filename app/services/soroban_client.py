@@ -75,6 +75,7 @@ EVENT_ALLOWLIST_ENTRY_REMOVED = "allowlist_entry_removed"
 EVENT_AGENT_ADDED = "agent_added"
 EVENT_AGENT_REMOVED = "agent_removed"
 EVENT_OWNERSHIP_TRANSFER_PROPOSED = "ownership_transfer_proposed"
+EVENT_OWNERSHIP_TRANSFER_CANCELLED = "ownership_transfer_cancelled"
 EVENT_OWNERSHIP_TRANSFERRED = "ownership_transferred"
 
 KNOWN_CONTRACT_EVENTS: frozenset[str] = frozenset(
