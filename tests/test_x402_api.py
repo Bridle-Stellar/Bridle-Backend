@@ -13,7 +13,7 @@ from stellar_sdk.strkey import StrKey
 
 from app.main import app
 from app.models import PaymentStatus, Transaction
-from app.routers.x402 import X402_DETAIL
+from app.routers.x402 import X402_DETAIL, sanitize_resource_url
 from bridle_sdk import BridleClient, BridleRejected
 from tests.conftest import ALLOWLISTED_DESTINATION, OTHER_DESTINATION, TEST_API_KEY, TEST_CONTRACT_ID, TEST_NETWORK_PASSPHRASE, sign_entry
 
@@ -21,8 +21,11 @@ AGENT = Keypair.random()
 ASSET = StrKey.encode_contract(b"\x09" * 32)
 
 
-def _body(pay_to=ALLOWLISTED_DESTINATION, amount="1000", asset=ASSET) -> dict:
-    return {"agent_public_key": AGENT.public_key, "pay_to": pay_to, "amount": amount, "asset": asset, "max_timeout_seconds": 60}
+def _body(pay_to=ALLOWLISTED_DESTINATION, amount="1000", asset=ASSET, resource=None) -> dict:
+    body = {"agent_public_key": AGENT.public_key, "pay_to": pay_to, "amount": amount, "asset": asset, "max_timeout_seconds": 60}
+    if resource is not None:
+        body["resource"] = resource
+    return body
 
 
 async def _rows(session_factory) -> list[Transaction]:
@@ -291,3 +294,56 @@ async def test_fetch_end_to_end_rejected_never_pays(client, fake_client, routed)
     assert info.value.reason == "destination_not_allowlisted"
     assert fake_client.spend_calls == []
     assert len(router.paid_requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        ("   ", None),
+        ("https://paid.example/x", "https://paid.example/x"),
+        ("https://paid.example/x?page=2&format=json", "https://paid.example/x?page=2&format=json"),
+        ("https://paid.example/x?token=secret123", "https://paid.example/x"),
+        ("https://paid.example/x?page=2&api_key=sk-123&access_token=abc&sig=xyz", "https://paid.example/x?page=2"),
+        ("https://user:pass@paid.example:8443/x?auth=1#access_token=frag", "https://paid.example:8443/x"),
+    ],
+)
+def test_sanitize_resource_url(raw, expected):
+    assert sanitize_resource_url(raw) == expected
+
+
+async def test_authorize_stores_sanitized_resource_url_and_exposes_via_api(client, fake_client, session_factory):
+    raw_url = "https://paid.example/report?page=3&api_key=supersecret&token=tok123#frag"
+    expected_url = "https://paid.example/report?page=3"
+    prepared = (await client.post("/relay/x402/prepare", json=_body(resource=raw_url))).json()
+    response = await client.post(
+        "/relay/x402/authorize",
+        json={**_body(resource=raw_url), "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT)},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["resource_url"] == expected_url
+
+    (row,) = await _rows(session_factory)
+    assert row.resource_url == expected_url
+
+    tx_resp = await client.get(f"/transactions/{body['transaction_id']}")
+    assert tx_resp.status_code == 200
+    assert tx_resp.json()["resource_url"] == expected_url
+
+
+async def test_prepare_rejection_stores_sanitized_resource_url(client, session_factory):
+    raw_url = "https://paid.example/secret?access_token=abc"
+    response = await client.post("/relay/x402/prepare", json=_body(pay_to=OTHER_DESTINATION, resource=raw_url))
+    assert response.status_code == 403
+    (row,) = await _rows(session_factory)
+    assert row.resource_url == "https://paid.example/secret"
+
+
+async def test_fetch_end_to_end_passes_and_sanitizes_resource_url(client, fake_client, routed, session_factory):
+    routed(ALLOWLISTED_DESTINATION)
+    result = await _sdk().fetch_async("https://paid.example/x?page=1&api_key=sk-secret")
+    assert result.payment is not None
+    assert result.payment.resource_url == "https://paid.example/x?page=1"
+    (row,) = await _rows(session_factory)
+    assert row.resource_url == "https://paid.example/x?page=1"

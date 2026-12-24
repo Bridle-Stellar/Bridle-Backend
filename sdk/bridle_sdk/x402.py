@@ -68,6 +68,7 @@ class X402Payment:
     settlement_tx_hash: str | None = None  # normalized settlement hash reported back to Bridle
     spent_today: float | None = None
     remaining_today: float | None = None
+    resource_url: str | None = None
 
 
 @dataclass

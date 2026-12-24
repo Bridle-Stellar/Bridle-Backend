@@ -221,7 +221,7 @@ Submits the signed `check_and_record_spend` entry. Does **not** submit the x402 
 
 ```bash
 curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-  -d '{"agent_public_key":"G...","pay_to":"G...","asset":"C...","amount":"1000000","spend_auth_entry_xdr":"AAAA..."}' \
+  -d '{"agent_public_key":"G...","pay_to":"G...","asset":"C...","amount":"1000000","resource":"https://paid.example/data","spend_auth_entry_xdr":"AAAA..."}' \
   http://localhost:8000/relay/x402/authorize
 ```
 ```json
@@ -231,7 +231,8 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   "contract_tx_hash": "cafebabe...",
   "settlement_tx_hash": null,
   "spent_today": 1000000,
-  "remaining_today": 9000000
+  "remaining_today": 9000000,
+  "resource_url": "https://paid.example/data"
 }
 ```
 Errors: `400` (including malformed `settlement_tx_hash`), `403` (see [`docs/ERRORS.md`](ERRORS.md)).

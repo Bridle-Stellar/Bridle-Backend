@@ -174,6 +174,7 @@ class X402AuthorizeResponse(BaseModel):
     )
     spent_today: float | None = None
     remaining_today: float | None = None
+    resource_url: str | None = Field(default=None, description="Sanitized URL of the x402 resource paid for (query secrets stripped).")
 
 
 class X402SettlementRequest(BaseModel):

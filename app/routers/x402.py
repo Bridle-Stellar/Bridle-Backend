@@ -48,6 +48,36 @@ router = APIRouter(prefix="/relay/x402", tags=["x402"])
 
 X402_DETAIL = "x402: spend authorized and recorded on-chain; the transfer is settled by the API's facilitator, not by this relay."
 
+_SENSITIVE_QUERY_SUBSTRINGS = (
+    "token",
+    "secret",
+    "key",
+    "auth",
+    "pass",
+    "pwd",
+    "sig",
+    "session",
+    "jwt",
+    "bearer",
+    "cred",
+)
+
+
+def sanitize_resource_url(url: str | None) -> str | None:
+    """Strip credentials, fragments, and secret-bearing query params from a resource URL."""
+    if url is None:
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    parts = urlsplit(cleaned)
+    netloc = parts.netloc.rsplit("@", 1)[-1] if "@" in parts.netloc else parts.netloc
+    safe_params = [
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not any(s in k.lower() for s in _SENSITIVE_QUERY_SUBSTRINGS)
+    ]
+    query = urlencode(safe_params, doseq=True)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+
 
 _TX_HASH_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -81,6 +111,7 @@ async def prepare_x402(
 ) -> X402Prepared:
     amount = _parse_amount(payload.amount)
     _require_contract_asset(payload.asset)
+    resource_url = sanitize_resource_url(payload.resource)
 
     # Check for existing transaction with same idempotency key
     if payload.idempotency_key:
@@ -244,6 +275,7 @@ async def authorize_x402(
         settlement_tx_hash=settlement_tx_hash,
         spent_today=authorization.spent_today,
         remaining_today=authorization.remaining_today,
+        resource_url=tx.resource_url,
     )
 
 
