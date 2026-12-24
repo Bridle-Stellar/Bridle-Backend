@@ -124,6 +124,51 @@ async def test_v0_1_database_is_adopted_and_keeps_its_rows(tmp_path):
     }
 
 
+async def test_migration_0002_downgrades_and_upgrades(tmp_path):
+    """0002 converts amount to exact integer stroops; up and down both run."""
+    db_file = tmp_path / "amount.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    from alembic import command
+
+    # Seed at 0001 (float column) with a value that is exactly representable.
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda c: command.upgrade(alembic_config(c), "0001"))
+    async with engine.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO transactions (id, destination, token, amount, status, source, created_at) "
+                "VALUES ('small', 'GDEST', 'native', 5.0, 'APPROVED', 'relay', '2026-10-08 12:00:00')"
+            )
+        )
+
+    # Upgrade to head (0002): column becomes Numeric(38,0) and value stays exact.
+    await migrate(engine)
+    async with engine.begin() as connection:
+        # Insert a >2^53 integer that float cannot represent exactly.
+        await connection.execute(
+            text(
+                "INSERT INTO transactions (id, destination, token, amount, status, source, created_at) "
+                "VALUES ('big', 'GDEST', 'native', 9007199254740993, 'APPROVED', 'relay', '2026-10-08 12:00:00')"
+            )
+        )
+    async with engine.connect() as connection:
+        small = (await connection.execute(text("SELECT amount FROM transactions WHERE id = 'small'"))).scalar_one()
+        big = (await connection.execute(text("SELECT amount FROM transactions WHERE id = 'big'"))).scalar_one()
+    assert int(small) == 5
+    assert int(big) == 9007199254740993
+
+    # Downgrade back to 0001 then re-upgrade to head; small (representable)
+    # value survives the round-trip.
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda c: command.downgrade(alembic_config(c), "0001"))
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda c: command.upgrade(alembic_config(c), "head"))
+    async with engine.connect() as connection:
+        small2 = (await connection.execute(text("SELECT amount FROM transactions WHERE id = 'small'"))).scalar_one()
+    await engine.dispose()
+    assert int(small2) == 5
+
+
 async def test_migrate_is_idempotent(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'twice.db'}")
     await migrate(engine)

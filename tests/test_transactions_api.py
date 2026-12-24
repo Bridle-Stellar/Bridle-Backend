@@ -31,7 +31,7 @@ def _row(destination, amount, status, created_at, reason=None) -> dict:
         id=f"{destination}-{created_at.isoformat()}-{amount}",
         destination=destination,
         token="native",
-        amount=amount,
+        amount=int(amount),
         status=status,
         rejection_reason=reason,
         detail=None,
@@ -128,9 +128,9 @@ async def test_stats_by_destination_sums_only_approved(client, session_factory):
 
     result = (await client.get("/transactions/stats")).json()
     by_dest = {row["destination"]: row for row in result["by_destination"]}
-    assert by_dest[DEST_A]["total_spent"] == 15.0
+    assert by_dest[DEST_A]["total_spent"] == "15"
     assert by_dest[DEST_A]["payment_count"] == 2
-    assert by_dest[DEST_B]["total_spent"] == 1.0
+    assert by_dest[DEST_B]["total_spent"] == "1"
 
 
 async def test_stats_over_time_buckets_by_day(client, session_factory):
@@ -150,16 +150,30 @@ async def test_stats_over_time_buckets_by_day(client, session_factory):
     today_bucket = max(result["over_time"], key=lambda b: b["period_start"])
     assert today_bucket["approved_count"] == 1
     assert today_bucket["rejected_count"] == 1
-    assert today_bucket["approved_amount"] == 10.0
+    assert today_bucket["approved_amount"] == "10"
 
 
 async def test_summary_reflects_live_policy_state(client, fake_client):
     fake_client.policy = default_policy(spent_today=3_000_000, daily_cap=10_000_000)
 
     result = (await client.get("/transactions/summary")).json()
-    assert result["total_spent"] == 3_000_000
-    assert result["cap"] == 10_000_000
-    assert result["remaining"] == 7_000_000
+    assert result["total_spent"] == "3000000"
+    assert result["cap"] == "10000000"
+    assert result["remaining"] == "7000000"
+
+
+async def test_amounts_preserve_precision_above_2_53(client, session_factory):
+    """Regression for #73: float loses integer precision above 2^53."""
+    big = 9_007_199_254_740_993  # 2**53 + 1, not exactly representable as float
+    now = datetime.now(timezone.utc)
+    await _seed(session_factory, [_row(DEST_A, big, PaymentStatus.APPROVED, now)])
+
+    listed = (await client.get("/transactions")).json()
+    assert listed["items"][0]["amount"] == str(big)
+
+    stats = (await client.get("/transactions/stats")).json()
+    assert stats["by_destination"][0]["total_spent"] == str(big)
+    assert stats["over_time"][0]["approved_amount"] == str(big)
 
 
 async def test_get_single_transaction_not_found(client):
