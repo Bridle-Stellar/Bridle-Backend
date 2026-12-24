@@ -602,6 +602,12 @@ and the Docker base image.
   actual decode/validate/sign code paths run for real — only the network
   submission itself is faked. Covers approval, each rejection reason, and
   a tampered-amount request being caught before it reaches the chain.
+- `tests/test_policy_cache.py` — unit tests for the policy cache's TTL
+  arithmetic with a faked clock: hit inside the window, expiry at exactly
+  `policy_cache_ttl_seconds`, refresh-after-write (`?fresh=true` /
+  `invalidate()`) backing later cached reads, a failed chain read never
+  leaving a default behind, and concurrent cold or expired reads sharing a
+  single chain fetch.
 - `tests/test_policy_api.py` — `GET /policy` from real testnet XDR to
   JSON, cache hit vs `?fresh=true`, kill switch on, allowlist
   serialization, and 502 on chain failure/timeout (never a default policy).
