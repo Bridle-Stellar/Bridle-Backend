@@ -15,3 +15,5 @@ dist/
 .ruff_cache/
 htmlcov/
 .coverage
+
+CHANGES.md

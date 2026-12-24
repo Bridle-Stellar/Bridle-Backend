@@ -147,6 +147,7 @@ async def _ingest_spend_event(db, event: RawContractEvent) -> None:
 
     db.add(
         Transaction(
+            id=event.tx_hash,  # Use contract_tx_hash as idempotency key for deduplication
             agent=agent,
             destination=destination,
             token=event.data["token"],
