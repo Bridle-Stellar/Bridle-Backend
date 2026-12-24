@@ -31,6 +31,21 @@ mypy                  # config in mypy.ini
 pytest --cov          # fails below the floor in .coveragerc
 ```
 
+To run the first three on every commit instead of remembering them, install
+[pre-commit](https://pre-commit.com) and the hooks:
+
+```bash
+pip install pre-commit      # or: pipx install pre-commit
+pre-commit install
+pre-commit run --all-files  # once, to check the current tree
+```
+
+`.pre-commit-config.yaml` mirrors the CI commands: `ruff check --fix`,
+`ruff format` and `mypy`. The hooks use `language: system`, so they run the
+ruff and mypy installed from `requirements-dev.lock` (see Setup) rather than
+downloading their own copies. Tests are not hooked; keep running
+`pytest --cov` yourself before pushing.
+
 The SDK must keep working without the server's dependencies. Its own tests
 are in `sdk/tests/` and must not import `app`. To run them the way CI does:
 

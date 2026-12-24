@@ -688,14 +688,14 @@ def _parse_spend_status(value: stellar_xdr.SCVal) -> SpendStatus:
 
 
 @dataclass(frozen=True)
-class _SpendOutcome:
+class SpendOutcome:
     approved: bool
     reason: str | None = None  # RejectReason variant name, e.g. "ExceedsPerCallMax"
     spent_today: int | None = None
     remaining_today: int | None = None
 
 
-def _parse_spend_outcome(result_meta_xdr: str | None) -> _SpendOutcome:
+def _parse_spend_outcome(result_meta_xdr: str | None) -> SpendOutcome:
     if not result_meta_xdr:
         raise SorobanCallError("Transaction succeeded but returned no result metadata.")
     meta = stellar_xdr.TransactionMeta.from_xdr(result_meta_xdr)
@@ -707,7 +707,7 @@ def _parse_spend_outcome(result_meta_xdr: str | None) -> _SpendOutcome:
     return parse_spend_outcome_value(body.soroban_meta.return_value)
 
 
-def parse_spend_outcome_value(value: stellar_xdr.SCVal) -> _SpendOutcome:
+def parse_spend_outcome_value(value: stellar_xdr.SCVal) -> SpendOutcome:
     """`SpendOutcome` is a tuple-variant union: Vec[Symbol("Approved"),
     SpendReceipt map] or Vec[Symbol("Rejected"), Vec[Symbol(<RejectReason>)]]."""
     native = scval.to_native(value)
@@ -717,13 +717,13 @@ def parse_spend_outcome_value(value: stellar_xdr.SCVal) -> _SpendOutcome:
 
     if tag == "Approved":
         receipt = _as_map(payload, "SpendReceipt")
-        return _SpendOutcome(
+        return SpendOutcome(
             approved=True,
             spent_today=_field(receipt, "spent_today", int, "SpendReceipt"),
             remaining_today=_field(receipt, "remaining_today", int, "SpendReceipt"),
         )
     if tag == "Rejected":
-        return _SpendOutcome(approved=False, reason=parse_reject_reason(payload))
+        return SpendOutcome(approved=False, reason=parse_reject_reason(payload))
     raise SorobanCallError(f"Unrecognized SpendOutcome variant: {tag!r}")
 
 
