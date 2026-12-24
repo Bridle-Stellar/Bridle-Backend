@@ -49,6 +49,19 @@ For local use, `docker compose up --build` does the same with
 data in the `bridle-data` volume, and runs the container with
 `read_only: true`, a `/tmp` tmpfs, and user `10001:10001`.
 
+## Software bills of materials
+
+When a GitHub release is published, CI generates CycloneDX 1.6 JSON SBOMs
+for the backend Docker image dependencies and the SDK's installed dependency
+environment. The release includes:
+
+- `bridle-backend-<tag>.cdx.json`
+- `bridle-sdk-<tag>.cdx.json`
+
+The backend SBOM is generated from `requirements.lock`, the exact
+hash-pinned dependency set installed by the Dockerfile. The SDK SBOM is
+generated after installing the SDK into an isolated Python environment.
+
 ## Production settings
 
 For the full list of environment variables with types, defaults, and examples,
