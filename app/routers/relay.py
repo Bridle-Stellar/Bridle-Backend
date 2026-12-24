@@ -12,7 +12,8 @@ and "here's what I signed." The client SDK hides this behind one
   POST /relay/prepare  — declare a payment, get back unsigned entries to sign.
   POST /relay/submit   — submit the signed entries; this is where policy is
                          actually enforced and the transaction outcome is
-                         decided and logged.
+                         decided and logged. Accepts ?dry_run=true to simulate
+                         without submitting or logging.
 
 NOTE ON STATUS CODES: a policy violation is a client error (the request as
 given cannot be authorized under current policy), so /relay/submit returns
@@ -22,16 +23,22 @@ Payment Required (which would mean "no payment was attempted yet").
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.database import get_db
 from app.deps import get_app_settings, get_policy_cache, get_soroban_client
 from app.metrics import record_spend_decision
-from app.models import PaymentStatus, RejectionReason, Transaction
+from app.models import IdempotencyRecord, PaymentStatus, RejectionReason, Transaction
 from app.schemas import (
     PreparedPayment,
     RejectionDetail,
@@ -55,11 +62,17 @@ logger = logging.getLogger("bridle.relay")
 
 router = APIRouter(prefix="/relay", tags=["relay"])
 
+IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
+_MAX_IDEMPOTENCY_KEY_LENGTH = 255
+
 
 @router.post(
     "/prepare",
     response_model=PreparedPayment,
-    responses={403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse}},
+    responses={
+        403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse},
+        409: {"description": "Idempotency-Key reused with a different request body."},
+    },
     summary="Prepare a guarded payment for signing",
     description=(
         "Runs the fast local policy pre-check and, if it passes, returns two unsigned Soroban "
@@ -70,13 +83,35 @@ router = APIRouter(prefix="/relay", tags=["relay"])
 )
 async def prepare_payment(
     payload: RelayPrepareRequest,
+    idempotency_key: str | None = Header(default=None, alias=IDEMPOTENCY_KEY_HEADER),
     db: AsyncSession = Depends(get_db),
     client: SorobanContractClient = Depends(get_soroban_client),
     cache: PolicyStateCache = Depends(get_policy_cache),
     settings: Settings = Depends(get_app_settings),
-) -> PreparedPayment:
+) -> PreparedPayment | JSONResponse:
+    idem_key = _normalize_idempotency_key(idempotency_key)
+    request_hash = _hash_request_payload(payload) if idem_key else ""
+    if idem_key:
+        cached = await _lookup_idempotency(db, idem_key, "/relay/prepare", request_hash)
+        if cached is not None:
+            return cached
+
     amount = _parse_amount(payload.amount)
     token_contract_id = resolve_token_contract_id(payload.token, settings.network_passphrase)
+
+    # Check for existing transaction with same idempotency key
+    if payload.idempotency_key:
+        existing = await db.get(Transaction, payload.idempotency_key)
+        if existing:
+            # Return the existing transaction details without re-processing
+            raise _rejection(
+                existing.id,
+                existing.rejection_reason,
+                existing.detail,
+                existing.destination,
+                str(int(existing.amount)),
+                existing.token,
+            )
 
     policy = await cache.get()
     precheck = precheck_payment(policy, payload.destination, amount)
@@ -85,16 +120,37 @@ async def prepare_payment(
         tx = await _log(
             db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message
         )
-        raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
+        exc = _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
+        if idem_key:
+            await _store_idempotency(
+                db, idem_key, "/relay/prepare", request_hash, exc.status_code, {"detail": exc.detail}, settings.idempotency_ttl_seconds
+            )
+        raise exc
 
-    try:
+    async def _prepare_entries():
         spend_auth = await client.prepare_check_and_record_spend(payload.agent_public_key, payload.destination, token_contract_id, amount)
         transfer_auth = await client.prepare_transfer(payload.agent_public_key, payload.destination, token_contract_id, amount)
+        return spend_auth, transfer_auth
+
+    try:
+        spend_auth, transfer_auth = await asyncio.wait_for(_prepare_entries(), timeout=settings.request_timeout_seconds)
+    except TimeoutError as exc:
+        logger.warning("Timed out preparing authorization entries after %ss", settings.request_timeout_seconds)
+        raise _upstream_failure(
+            504,
+            "relay_rpc_timeout",
+            f"Timed out preparing the payment after {settings.request_timeout_seconds:g}s; nothing was signed or "
+            "recorded. Check Soroban RPC health and retry in a few seconds.",
+        ) from exc
     except SorobanCallError as exc:
         logger.exception("Failed to prepare authorization entries")
-        raise HTTPException(status_code=502, detail=f"Could not prepare payment: {exc}") from exc
+        raise _upstream_failure(
+            502,
+            "relay_simulation_failed",
+            f"Could not prepare payment: {exc}. Nothing was signed or recorded; check Soroban RPC health and retry.",
+        ) from exc
 
-    return PreparedPayment(
+    response = PreparedPayment(
         destination=payload.destination,
         amount=payload.amount,
         token=token_contract_id,
@@ -104,26 +160,43 @@ async def prepare_payment(
         transfer_auth_entry_xdr=transfer_auth.entry_xdr,
         transfer_valid_until_ledger=transfer_auth.valid_until_ledger,
     )
+    if idem_key:
+        await _store_idempotency(
+            db, idem_key, "/relay/prepare", request_hash, 200, response.model_dump(mode="json"), settings.idempotency_ttl_seconds
+        )
+    return response
 
 
 @router.post(
     "/submit",
     response_model=RelayPaymentResponse,
-    responses={403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse}},
+    responses={
+        403: {"description": "Payment rejected by policy.", "model": RelayPaymentResponse},
+        409: {"description": "Idempotency-Key reused with a different request body."},
+    },
     summary="Submit a signed payment",
     description=(
         "Submits the agent-signed authorization entries from /relay/prepare. Checks them against "
         "on-chain policy via check_and_record_spend and, only if approved, submits the SEP-41 "
-        "transfer. Every attempt is logged regardless of outcome."
+        "transfer. Every attempt is logged regardless of outcome. Pass ?dry_run=true to simulate "
+        "the full flow without submitting to the chain or creating a log entry."
     ),
 )
 async def submit_payment(
     payload: RelaySubmitRequest,
+    idempotency_key: str | None = Header(default=None, alias=IDEMPOTENCY_KEY_HEADER),
     db: AsyncSession = Depends(get_db),
     client: SorobanContractClient = Depends(get_soroban_client),
     cache: PolicyStateCache = Depends(get_policy_cache),
     settings: Settings = Depends(get_app_settings),
-) -> RelayPaymentResponse:
+) -> RelayPaymentResponse | JSONResponse:
+    idem_key = _normalize_idempotency_key(idempotency_key)
+    request_hash = _hash_request_payload(payload) if idem_key else ""
+    if idem_key:
+        cached = await _lookup_idempotency(db, idem_key, "/relay/submit", request_hash)
+        if cached is not None:
+            return cached
+
     amount = _parse_amount(payload.amount)
     token_contract_id = resolve_token_contract_id(payload.token, settings.network_passphrase)
 
@@ -136,13 +209,51 @@ async def submit_payment(
     precheck = precheck_payment(policy, payload.destination, amount)
     if not precheck.approved:
         reason = precheck.reason or RejectionReason.UPSTREAM_ERROR  # a failed pre-check always sets one
+        # Log rejection even in dry-run, since it's a client error detected before chain interaction
         tx = await _log(
-            db, payload.agent_public_key, payload.destination, payload.token, amount, PaymentStatus.REJECTED, reason, precheck.message
+            db,
+            payload.agent_public_key,
+            payload.destination,
+            payload.token,
+            amount,
+            PaymentStatus.REJECTED,
+            reason,
+            precheck.message,
+            idempotency_key=payload.idempotency_key,
         )
-        raise _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
+        exc = _rejection(tx.id, reason, precheck.message, payload.destination, payload.amount, payload.token)
+        if idem_key:
+            await _store_idempotency(
+                db, idem_key, "/relay/submit", request_hash, exc.status_code, {"detail": exc.detail}, settings.idempotency_ttl_seconds
+            )
+        raise exc
+
+    # Dry-run: skip chain submissions and logging, return simulated approval
+    if dry_run:
+        return RelayPaymentResponse(
+            status=PaymentStatus.APPROVED,
+            transaction_id="",  # dry-run, no transaction logged
+            destination=payload.destination,
+            amount=payload.amount,
+            token=payload.token,
+            dry_run=True,
+            spent_today=policy.spent_today + amount,
+            remaining_today=policy.daily_cap - (policy.spent_today + amount),
+        )
 
     try:
-        authorization = await client.submit_check_and_record_spend(payload.spend_auth_entry_xdr)
+        authorization = await asyncio.wait_for(
+            client.submit_check_and_record_spend(payload.spend_auth_entry_xdr),
+            timeout=settings.request_timeout_seconds,
+        )
+    except TimeoutError as exc:
+        logger.warning("check_and_record_spend submission timed out after %ss", settings.request_timeout_seconds)
+        raise _upstream_failure(
+            504,
+            "relay_rpc_timeout",
+            f"Timed out submitting the payment after {settings.request_timeout_seconds:g}s; no spend was recorded. "
+            "Check Soroban RPC health and retry in a few seconds.",
+        ) from exc
     except SorobanCallError as exc:
         logger.exception("check_and_record_spend submission failed")
         tx = await _log(
@@ -154,6 +265,7 @@ async def submit_payment(
             PaymentStatus.REJECTED,
             RejectionReason.UPSTREAM_ERROR,
             "Could not reach the policy contract.",
+            idempotency_key=payload.idempotency_key,
         )
         raise _rejection(
             tx.id,
@@ -177,14 +289,29 @@ async def submit_payment(
             RejectionReason.CHAIN_AUTHORIZATION_DENIED,
             authorization.reason or "Denied by on-chain policy check.",
             contract_tx_hash=authorization.tx_hash or None,
+            idempotency_key=payload.idempotency_key,
         )
-        raise _rejection(
+        rejection_exc = _rejection(
             tx.id, RejectionReason.CHAIN_AUTHORIZATION_DENIED, authorization.reason, payload.destination, payload.amount, payload.token
         )
+        if idem_key:
+            await _store_idempotency(
+                db,
+                idem_key,
+                "/relay/submit",
+                request_hash,
+                rejection_exc.status_code,
+                {"detail": rejection_exc.detail},
+                settings.idempotency_ttl_seconds,
+            )
+        raise rejection_exc
 
     try:
-        payment_hash = await client.submit_transfer(payload.transfer_auth_entry_xdr)
-    except SorobanCallError as exc:
+        payment_hash = await asyncio.wait_for(
+            client.submit_transfer(payload.transfer_auth_entry_xdr),
+            timeout=settings.request_timeout_seconds,
+        )
+    except (SorobanCallError, TimeoutError) as exc:
         # The spend was already authorized and recorded on-chain; delivery
         # failed afterward. This is not a policy rejection — log it as
         # approved-but-undelivered so it's visible for manual follow-up.
@@ -199,12 +326,15 @@ async def submit_payment(
             None,
             f"Authorized on-chain (tx {authorization.tx_hash}) but delivery failed: {exc}",
             contract_tx_hash=authorization.tx_hash,
+            idempotency_key=payload.idempotency_key,
         )
         raise HTTPException(
             status_code=502,
             detail={
+                "error": "relay_delivery_failed",
                 "transaction_id": tx.id,
-                "message": "Payment was authorized on-chain but could not be delivered. See transaction log for details.",
+                "message": "Payment was authorized on-chain but could not be delivered. Check the transaction log "
+                "and Soroban RPC health before retrying; do not retry blindly.",
             },
         ) from exc
 
@@ -219,8 +349,9 @@ async def submit_payment(
         None,
         contract_tx_hash=authorization.tx_hash,
         payment_tx_hash=payment_hash,
+        idempotency_key=payload.idempotency_key,
     )
-    return RelayPaymentResponse(
+    response = RelayPaymentResponse(
         status=PaymentStatus.APPROVED,
         transaction_id=tx.id,
         destination=payload.destination,
@@ -231,6 +362,11 @@ async def submit_payment(
         spent_today=authorization.spent_today,
         remaining_today=authorization.remaining_today,
     )
+    if idem_key:
+        await _store_idempotency(
+            db, idem_key, "/relay/submit", request_hash, 200, response.model_dump(mode="json"), settings.idempotency_ttl_seconds
+        )
+    return response
 
 
 # -- validation -----------------------------------------------------------------
@@ -291,17 +427,20 @@ async def _log(
     *,
     contract_tx_hash: str | None = None,
     payment_tx_hash: str | None = None,
+    idempotency_key: str | None = None,
 ) -> Transaction:
     tx = Transaction(
+        id=idempotency_key,
         agent=agent,
         destination=destination,
         token=token,
-        amount=float(amount),
+        amount=int(amount),
         status=status,
         rejection_reason=reason,
         detail=detail,
         contract_tx_hash=contract_tx_hash,
         payment_tx_hash=payment_tx_hash,
+        settlement_tx_hash=settlement_tx_hash,
         source="relay",
     )
     db.add(tx)
@@ -309,6 +448,11 @@ async def _log(
     await db.refresh(tx)
     record_spend_decision(status.value, reason.value if reason else None)
     return tx
+
+
+def _upstream_failure(status_code: int, error: str, message: str) -> HTTPException:
+    """A clear, structured failure for a relay/RPC error that wrote no row."""
+    return HTTPException(status_code=status_code, detail={"error": error, "message": message})
 
 
 def _rejection(
@@ -325,3 +469,69 @@ def _rejection(
             rejection=RejectionDetail(reason=reason, message=message or "Payment rejected."),
         ).model_dump(mode="json"),
     )
+
+
+# -- idempotency ------------------------------------------------------------------
+
+
+def _normalize_idempotency_key(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    key = raw.strip()
+    if not key:
+        return None
+    if len(key) > _MAX_IDEMPOTENCY_KEY_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{IDEMPOTENCY_KEY_HEADER} must be at most {_MAX_IDEMPOTENCY_KEY_LENGTH} characters.",
+        )
+    return key
+
+
+def _hash_request_payload(payload: BaseModel) -> str:
+    canonical = json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+async def cleanup_expired_idempotency_keys(db: AsyncSession, now: datetime | None = None) -> int:
+    """Delete idempotency records whose retention window has elapsed."""
+    cutoff = now or datetime.now(timezone.utc)
+    result = await db.execute(delete(IdempotencyRecord).where(IdempotencyRecord.expires_at <= cutoff))
+    await db.commit()
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+async def _lookup_idempotency(db: AsyncSession, key: str, endpoint: str, request_hash: str) -> JSONResponse | None:
+    await cleanup_expired_idempotency_keys(db)
+    record = await db.get(IdempotencyRecord, (key, endpoint))
+    if record is None:
+        return None
+    if record.request_hash != request_hash:
+        raise HTTPException(
+            status_code=409,
+            detail="Idempotency-Key was already used with a different request body.",
+        )
+    return JSONResponse(status_code=record.status_code, content=json.loads(record.response_body))
+
+
+async def _store_idempotency(
+    db: AsyncSession,
+    key: str,
+    endpoint: str,
+    request_hash: str,
+    status_code: int,
+    body: dict[str, Any],
+    ttl_seconds: float,
+) -> None:
+    now = datetime.now(timezone.utc)
+    record = IdempotencyRecord(
+        key=key,
+        endpoint=endpoint,
+        request_hash=request_hash,
+        status_code=status_code,
+        response_body=json.dumps(body),
+        created_at=now,
+        expires_at=now + timedelta(seconds=ttl_seconds),
+    )
+    db.add(record)
+    await db.commit()

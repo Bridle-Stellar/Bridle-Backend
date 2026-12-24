@@ -1,0 +1,43 @@
+name: Dependency audit
+
+# pip-audit against the hash-pinned lock files. Runs on every pull request and
+# push to main like the rest of CI, and also weekly so advisories published
+# after a merge are caught without waiting for the next change.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays, 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: python -m pip install pip-audit
+      - name: Read documented exceptions
+        # Every ID in .pip-audit-ignore becomes --ignore-vuln; the file also
+        # holds the justification for each one.
+        id: exceptions
+        run: |
+          args=""
+          while read -r id _ || [ -n "$id" ]; do
+            case "$id" in ""|\#*) continue ;; esac
+            args="$args --ignore-vuln $id"
+          done < .pip-audit-ignore
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+      - name: Audit locked dependencies
+        # --disable-pip: audit the hash-pinned lock as written, without resolving.
+        run: |
+          pip-audit --disable-pip --require-hashes ${{ steps.exceptions.outputs.args }} -r requirements.lock
+          pip-audit --disable-pip --require-hashes ${{ steps.exceptions.outputs.args }} -r requirements-dev.lock
