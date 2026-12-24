@@ -178,3 +178,22 @@ class SyncCursor(Base):
     id: Mapped[str] = mapped_column(String(16), primary_key=True, default=lambda: "default")
     last_ledger: Mapped[int] = mapped_column(default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class IdempotencyRecord(Base):
+    """Stored response for a relay request keyed by client-supplied Idempotency-Key.
+
+    Scoped by (key, endpoint) so a client can reuse the same key across
+    /relay/prepare and /relay/submit without colliding, while repeating the
+    same endpoint with a different body is rejected with 409 Conflict.
+    """
+
+    __tablename__ = "idempotency_keys"
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    endpoint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status_code: Mapped[int] = mapped_column(Integer)
+    response_body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

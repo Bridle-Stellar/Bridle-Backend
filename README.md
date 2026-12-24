@@ -125,6 +125,14 @@ relay submits both calls. To pay an API that speaks x402 (HTTP 402 with a
 `PAYMENT-REQUIRED` header), use `BridleClient.fetch()` instead; see
 "Paying x402 APIs" below.
 
+**Idempotency keys.** Clients can send an `Idempotency-Key` header on
+`POST /relay/prepare` and `POST /relay/submit` so network retries do not
+submit a payment twice. Repeating a request with the same key and body
+within `IDEMPOTENCY_TTL_SECONDS` (default 24 hours) returns the stored
+response without re-running the chain call; reusing a key on the same
+endpoint with a different request body returns `409 Conflict`. Expired
+keys are automatically cleaned up.
+
 ## Architecture
 
 ```
@@ -242,6 +250,7 @@ Notable ones:
 | `AUTH_ENTRY_VALIDITY_LEDGERS` | How long a prepared authorization entry stays valid for the agent to sign and return (~5 min default) |
 | `SYNC_POLL_INTERVAL_SECONDS` | How often the sync worker polls for new chain events |
 | `POLICY_CACHE_TTL_SECONDS` | How long a policy snapshot is reused before re-reading the chain for the local pre-check |
+| `IDEMPOTENCY_TTL_SECONDS` | How long (in seconds) an `Idempotency-Key` response is retained for `/relay/*` retries (default `86400`, 24 hours) |
 | `BRIDLE_API_KEYS` | Comma-separated SHA-256 digests of accepted API keys (see "Authentication and rate limits") |
 | `BRIDLE_ENV` | `development` (default), `test` or `production`; production refuses `BRIDLE_AUTH_DISABLED` |
 | `BRIDLE_AUTH_DISABLED` | Development only: skip API key checks (logged as a warning) |

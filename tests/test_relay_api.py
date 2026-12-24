@@ -7,9 +7,14 @@ app/routers/relay.py is exercised end to end — only the network
 submission itself is faked.
 """
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
+from sqlalchemy import select
 from stellar_sdk import Asset, Keypair
 
+from app.models import IdempotencyRecord
+from app.routers.relay import cleanup_expired_idempotency_keys
 from tests.conftest import ALLOWLISTED_DESTINATION, OTHER_DESTINATION, TEST_NETWORK_PASSPHRASE, default_policy, sign_entry
 from tests.fixtures import testnet_interface as real
 
@@ -21,14 +26,15 @@ NATIVE_CONTRACT_ID = Asset.native().contract_id(TEST_NETWORK_PASSPHRASE)
 pytestmark = pytest.mark.asyncio
 
 
-async def _prepare(client, destination=DEST, amount="1000000", token="native"):
+async def _prepare(client, destination=DEST, amount="1000000", token="native", headers=None):
     return await client.post(
         "/relay/prepare",
         json={"agent_public_key": AGENT.public_key, "destination": destination, "amount": amount, "token": token},
+        headers=headers,
     )
 
 
-async def _submit(client, prepared: dict, agent_public_key=None, destination=DEST, amount="1000000", token="native"):
+async def _submit(client, prepared: dict, agent_public_key=None, destination=DEST, amount="1000000", token="native", headers=None):
     return await client.post(
         "/relay/submit",
         json={
@@ -39,6 +45,7 @@ async def _submit(client, prepared: dict, agent_public_key=None, destination=DES
             "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT),
             "transfer_auth_entry_xdr": sign_entry(prepared["transfer_auth_entry_xdr"], AGENT),
         },
+        headers=headers,
     )
 
 
