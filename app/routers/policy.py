@@ -20,6 +20,7 @@ change on-chain. The relayer key (see app/services/soroban_client.py)
 is unrelated to and cannot substitute for this.
 """
 
+
 from __future__ import annotations
 
 import asyncio

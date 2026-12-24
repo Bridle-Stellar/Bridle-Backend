@@ -16,6 +16,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
 
+AGENT_LABEL_MAX_LENGTH = 64
+
 
 def _uuid() -> str:
     return uuid.uuid4().hex
@@ -95,6 +97,15 @@ class Transaction(Base):
         Index("ix_transactions_destination_created_at", "destination", "created_at"),
         UniqueConstraint("contract_tx_hash", name="uq_transactions_contract_tx_hash"),
     )
+
+
+class AgentLabel(Base):
+    """Optional server-side display label for a registered agent address."""
+
+    __tablename__ = "agent_labels"
+
+    agent: Mapped[str] = mapped_column(String(64), primary_key=True)
+    label: Mapped[str] = mapped_column(String(AGENT_LABEL_MAX_LENGTH))
 
 
 class ContractEvent(Base):
