@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from stellar_sdk.strkey import StrKey
 
@@ -48,6 +48,36 @@ router = APIRouter(prefix="/relay/x402", tags=["x402"])
 
 X402_DETAIL = "x402: spend authorized and recorded on-chain; the transfer is settled by the API's facilitator, not by this relay."
 
+_SENSITIVE_QUERY_SUBSTRINGS = (
+    "token",
+    "secret",
+    "key",
+    "auth",
+    "pass",
+    "pwd",
+    "sig",
+    "session",
+    "jwt",
+    "bearer",
+    "cred",
+)
+
+
+def sanitize_resource_url(url: str | None) -> str | None:
+    """Strip credentials, fragments, and secret-bearing query params from a resource URL."""
+    if url is None:
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    parts = urlsplit(cleaned)
+    netloc = parts.netloc.rsplit("@", 1)[-1] if "@" in parts.netloc else parts.netloc
+    safe_params = [
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not any(s in k.lower() for s in _SENSITIVE_QUERY_SUBSTRINGS)
+    ]
+    query = urlencode(safe_params, doseq=True)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+
 
 _TX_HASH_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -68,11 +98,20 @@ def _normalize_settlement_tx_hash(value: str | None) -> str | None:
 @router.post(
     "/prepare",
     response_model=X402Prepared,
-    responses={403: {"description": "Rejected by the local pre-check.", "model": RelayPaymentResponse}},
+    responses={
+        400: {"description": "Invalid amount or non-contract asset address."},
+        403: {"description": "Rejected by the local pre-check.", "model": RelayPaymentResponse},
+        502: {"description": "Soroban RPC failed while preparing x402 entries."},
+    },
     summary="Pre-check an x402 payment and prepare what the agent signs",
+    description=(
+        "Runs the local policy pre-check and prepares both the unsigned check_and_record_spend "
+        "authorization entry and the unsigned x402 payment transaction for the agent to inspect and sign."
+    ),
 )
 async def prepare_x402(
     payload: X402PrepareRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     client: SorobanContractClient = Depends(get_soroban_client),
     cache: PolicyStateCache = Depends(get_policy_cache),
@@ -80,6 +119,7 @@ async def prepare_x402(
 ) -> X402Prepared:
     amount = _parse_amount(payload.amount)
     _require_contract_asset(payload.asset)
+    resource_url = sanitize_resource_url(payload.resource)
 
     # Check for existing transaction with same idempotency key
     if payload.idempotency_key:
@@ -120,6 +160,10 @@ async def prepare_x402(
         logger.exception("Failed to prepare x402 payment")
         raise HTTPException(status_code=502, detail=f"Could not prepare payment: {exc}") from exc
 
+    app_state = getattr(request.app.state, "x402_gates", None)
+    if app_state is not None:
+        app_state.add((payload.agent_public_key, payload.pay_to, payload.asset, amount))
+
     return X402Prepared(
         network_passphrase=settings.network_passphrase,
         spend_auth_entry_xdr=spend.entry_xdr,
@@ -133,15 +177,19 @@ async def prepare_x402(
 @router.post(
     "/authorize",
     response_model=X402AuthorizeResponse,
-    responses={403: {"description": "Rejected by policy (pre-check or the contract).", "model": RelayPaymentResponse}},
+    responses={
+        400: {"description": "Invalid amount, asset, XDR, or authorization mismatch."},
+        403: {"description": "Rejected by policy (pre-check or the contract).", "model": RelayPaymentResponse},
+    },
     summary="Check and record an x402 payment on-chain",
     description=(
         "Submits the agent-signed check_and_record_spend. On approval the spend is recorded on-chain and the agent may "
-        "sign and send the x402 payment; this relay does not move the funds."
+        "sign and send the x402 payment; this relay does not move the funds. A matching /prepare gate is required."
     ),
 )
 async def authorize_x402(
     payload: X402AuthorizeRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     client: SorobanContractClient = Depends(get_soroban_client),
     cache: PolicyStateCache = Depends(get_policy_cache),
@@ -160,6 +208,12 @@ async def authorize_x402(
     )
     if (decoded.contract_id, decoded.function_name, decoded.args, decoded.authorizer) != expected:
         raise HTTPException(status_code=400, detail="Signed spend authorization does not match the declared payment.")
+
+    gate = (payload.agent_public_key, payload.pay_to, payload.asset, amount)
+    gates = getattr(request.app.state, "x402_gates", None)
+    if gates is None or gate not in gates:
+        raise HTTPException(status_code=400, detail="x402 payment was not prepared by the relay.")
+    gates.remove(gate)
 
     precheck = precheck_payment(await cache.get(), payload.pay_to, amount)
     if not precheck.approved:
@@ -232,6 +286,7 @@ async def authorize_x402(
         settlement_tx_hash=settlement_tx_hash,
         spent_today=authorization.spent_today,
         remaining_today=authorization.remaining_today,
+        resource_url=tx.resource_url,
     )
 
 

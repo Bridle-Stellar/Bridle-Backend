@@ -160,7 +160,7 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   "transfer_valid_until_ledger": 123456
 }
 ```
-Errors: `400` (invalid amount), `403` (rejected by policy pre-check), `502` (Soroban RPC prepare failure).
+Errors: `400` (invalid amount), `403` (rejected by policy pre-check), `502` (Soroban RPC simulation failed, `detail.error = "relay_simulation_failed"`), `504` (Soroban RPC timed out, `detail.error = "relay_rpc_timeout"`). RPC failures write no transaction row.
 
 ### `POST /relay/submit`
 Verifies and submits signed authorization entries. Calls `check_and_record_spend` and, only if authorized, submits the SEP-41 `transfer`. Auth: **API Key**.
@@ -200,7 +200,7 @@ Rejected (`403 Forbidden`):
   }
 }
 ```
-Errors: `400` (invalid amount/XDR/mismatch), `403` (policy rejection or `upstream_error`), `502` (authorized on-chain but transfer delivery failed).
+Errors: `400` (invalid amount/XDR/mismatch), `403` (policy rejection), `502` (Soroban RPC simulation failed with `detail.error = "relay_simulation_failed"`, or authorized on-chain but transfer delivery failed with `detail.error = "relay_delivery_failed"`), `504` (Soroban RPC timed out, `detail.error = "relay_rpc_timeout"`). RPC simulation failures and timeouts write no transaction row.
 
 ---
 
@@ -221,7 +221,7 @@ Submits the signed `check_and_record_spend` entry. Does **not** submit the x402 
 
 ```bash
 curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-  -d '{"agent_public_key":"G...","pay_to":"G...","asset":"C...","amount":"1000000","spend_auth_entry_xdr":"AAAA..."}' \
+  -d '{"agent_public_key":"G...","pay_to":"G...","asset":"C...","amount":"1000000","resource":"https://paid.example/data","spend_auth_entry_xdr":"AAAA..."}' \
   http://localhost:8000/relay/x402/authorize
 ```
 ```json
@@ -231,7 +231,8 @@ curl -s -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
   "contract_tx_hash": "cafebabe...",
   "settlement_tx_hash": null,
   "spent_today": 1000000,
-  "remaining_today": 9000000
+  "remaining_today": 9000000,
+  "resource_url": "https://paid.example/data"
 }
 ```
 Errors: `400` (including malformed `settlement_tx_hash`), `403` (see [`docs/ERRORS.md`](ERRORS.md)).
@@ -251,10 +252,18 @@ Errors: `400` (malformed hash or rejected transaction), `404` (unknown transacti
 ## Transactions (`app/routers/transactions.py`)
 
 ### `GET /transactions`
-Paginated transaction log (newest first). Query params: `status` (`approved` | `rejected`), `destination`, `start_date`, `end_date` (ISO 8601), `limit` (1–200, default 50), `offset` (default 0). Auth: **API Key**.
+Paginated transaction log (newest first), including `agent_label` when a server-side label exists for the transaction's agent. Query params: `status` (`approved` | `rejected`), `destination`, `start_date`, `end_date` (ISO 8601), `limit` (1–200, default 50), `offset` (default 0). Auth: **API Key**.
 
 ```bash
 curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions?limit=10&offset=0"
+```
+
+### `GET /transactions/export`
+Stream all matching transactions as CSV (`format=csv`, default) or JSON (`format=json`) without loading all rows into memory. Supports the same `status`, `destination`, `start_date`, and `end_date` filters as `GET /transactions`. Amounts are serialized as exact strings, and CSV cells starting with formula-injection characters (`=`, `+`, `-`, `@`, `\t`, `\r`) are prefixed with `'`. Auth: **API Key**.
+
+```bash
+curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions/export?format=csv&status=approved" -o transactions.csv
+curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions/export?format=json" -o transactions.json
 ```
 
 ### `GET /transactions/summary`
@@ -272,8 +281,23 @@ curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions/stats?bucke
 ```
 
 ### `GET /transactions/{transaction_id}`
-Fetch a single transaction by ID. Auth: **API Key**. Returns `404` if not found.
+Fetch a single transaction by ID, including `agent_label` when set. Auth: **API Key**. Returns `404` if not found.
 
 ```bash
 curl -s -H "X-API-Key: $API_KEY" http://localhost:8000/transactions/abc123
+```
+
+## Agent labels (`app/routers/agents.py`)
+
+Labels are stored by agent address and appear as the nullable `agent_label` field in transaction responses. Labels are trimmed, control/format characters are removed, and the sanitized value must contain 1–64 characters. Auth: **API Key**.
+
+| Method & Path | Body | Description |
+| --- | --- | --- |
+| `PUT /agents/{agent}/label` | `{"label":"Research bot"}` | Create or replace the agent's label. |
+| `DELETE /agents/{agent}/label` | — | Remove the label; returns `404` if no label exists. |
+
+```bash
+curl -s -X PUT -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"label":"Research bot"}' \
+  http://localhost:8000/agents/G.../label
 ```

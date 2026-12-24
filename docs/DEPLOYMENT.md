@@ -49,6 +49,19 @@ For local use, `docker compose up --build` does the same with
 data in the `bridle-data` volume, and runs the container with
 `read_only: true`, a `/tmp` tmpfs, and user `10001:10001`.
 
+## Software bills of materials
+
+When a GitHub release is published, CI generates CycloneDX 1.6 JSON SBOMs
+for the backend Docker image dependencies and the SDK's installed dependency
+environment. The release includes:
+
+- `bridle-backend-<tag>.cdx.json`
+- `bridle-sdk-<tag>.cdx.json`
+
+The backend SBOM is generated from `requirements.lock`, the exact
+hash-pinned dependency set installed by the Dockerfile. The SDK SBOM is
+generated after installing the SDK into an isolated Python environment.
+
 ## Production settings
 
 For the full list of environment variables with types, defaults, and examples,
@@ -58,7 +71,7 @@ see [CONFIGURATION.md](CONFIGURATION.md).
 |---|---|
 | `BRIDLE_ENV` | `production` (the image's default) |
 | `BRIDLE_API_KEYS` | One digest per client, so you can revoke one without the others. Never the keys themselves. |
-| `CORS_ALLOW_ORIGINS` | Your dashboard's exact origin, not `*` |
+| `CORS_ALLOW_ORIGINS` | Your dashboard's exact origin(s), comma-separated. Empty by default; `*` is refused in `production` and cannot be combined with `CORS_ALLOW_CREDENTIALS=true`. |
 | `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` | Defaults are 120 and 60 per minute. Size the per-key limit to your agent's real payment rate. |
 | `LOG_FORMAT` | `json` (the default), for your log pipeline |
 | `FORWARDED_ALLOW_IPS` | Your reverse proxy's address (read by uvicorn), so client IPs and per-IP limits are real |

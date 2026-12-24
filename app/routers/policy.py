@@ -20,6 +20,7 @@ change on-chain. The relayer key (see app/services/soroban_client.py)
 is unrelated to and cannot substitute for this.
 """
 
+
 from __future__ import annotations
 
 import asyncio
@@ -79,7 +80,11 @@ router = APIRouter(prefix="/policy", tags=["policy"])
     ),
 )
 async def get_policy(
-    fresh: bool = Query(default=False, description="Bypass the cache and read the chain now. Use before acting on kill_switch_active."),
+    fresh: bool = Query(
+        default=False,
+        description="Bypass the cache and read the chain now. Use before acting on kill_switch_active.",
+        examples=[False, True],
+    ),
     cache: PolicyStateCache = Depends(get_policy_cache),
     settings: Settings = Depends(get_app_settings),
 ) -> PolicyResponse:
@@ -159,7 +164,12 @@ async def _build(
     return UnsignedTransactionEnvelope(xdr=xdr, network_passphrase=settings.network_passphrase, description=description)
 
 
-@router.post("/daily-cap", response_model=UnsignedTransactionEnvelope, summary="Build an unsigned update_daily_cap transaction")
+@router.post(
+    "/daily-cap",
+    response_model=UnsignedTransactionEnvelope,
+    summary="Build an unsigned update_daily_cap transaction",
+    description="Builds an unsigned Soroban transaction invoking `update_daily_cap` for the owner's wallet to sign.",
+)
 async def build_daily_cap_tx(
     payload: SetDailyCapRequest,
     client: SorobanContractClient = Depends(get_soroban_client),
@@ -175,7 +185,12 @@ async def build_daily_cap_tx(
     )
 
 
-@router.post("/per-call-max", response_model=UnsignedTransactionEnvelope, summary="Build an unsigned update_per_call_max transaction")
+@router.post(
+    "/per-call-max",
+    response_model=UnsignedTransactionEnvelope,
+    summary="Build an unsigned update_per_call_max transaction",
+    description="Builds an unsigned Soroban transaction invoking `update_per_call_max` for the owner's wallet to sign.",
+)
 async def build_per_call_max_tx(
     payload: SetPerCallMaxRequest,
     client: SorobanContractClient = Depends(get_soroban_client),
@@ -191,7 +206,12 @@ async def build_per_call_max_tx(
     )
 
 
-@router.post("/allowlist/add", response_model=UnsignedTransactionEnvelope, summary="Build an unsigned add_allowlist_entry transaction")
+@router.post(
+    "/allowlist/add",
+    response_model=UnsignedTransactionEnvelope,
+    summary="Build an unsigned add_allowlist_entry transaction",
+    description="Builds an unsigned Soroban transaction invoking `add_allowlist_entry` for the owner's wallet to sign.",
+)
 async def build_add_allowlist_entry_tx(
     payload: AddAllowlistEntryRequest,
     client: SorobanContractClient = Depends(get_soroban_client),
@@ -208,7 +228,10 @@ async def build_add_allowlist_entry_tx(
 
 
 @router.post(
-    "/allowlist/remove", response_model=UnsignedTransactionEnvelope, summary="Build an unsigned remove_allowlist_entry transaction"
+    "/allowlist/remove",
+    response_model=UnsignedTransactionEnvelope,
+    summary="Build an unsigned remove_allowlist_entry transaction",
+    description="Builds an unsigned Soroban transaction invoking `remove_allowlist_entry` for the owner's wallet to sign.",
 )
 async def build_remove_allowlist_entry_tx(
     payload: RemoveAllowlistEntryRequest,
@@ -225,7 +248,12 @@ async def build_remove_allowlist_entry_tx(
     )
 
 
-@router.post("/agents/add", response_model=UnsignedTransactionEnvelope, summary="Build an unsigned add_agent transaction")
+@router.post(
+    "/agents/add",
+    response_model=UnsignedTransactionEnvelope,
+    summary="Build an unsigned add_agent transaction",
+    description="Builds an unsigned Soroban transaction invoking `add_agent` for the owner's wallet to sign.",
+)
 async def build_add_agent_tx(
     payload: AddAgentRequest,
     client: SorobanContractClient = Depends(get_soroban_client),
@@ -262,7 +290,12 @@ async def build_remove_agent_tx(
     )
 
 
-@router.post("/kill-switch", response_model=UnsignedTransactionEnvelope, summary="Build an unsigned set_kill_switch transaction")
+@router.post(
+    "/kill-switch",
+    response_model=UnsignedTransactionEnvelope,
+    summary="Build an unsigned set_kill_switch transaction",
+    description="Builds an unsigned Soroban transaction invoking `set_kill_switch` to pause or resume agent spending.",
+)
 async def build_kill_switch_tx(
     payload: KillSwitchRequest,
     client: SorobanContractClient = Depends(get_soroban_client),

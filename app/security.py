@@ -60,8 +60,10 @@ def key_id(digest: str) -> str:
 
 
 def match_api_key(presented: str, digests: list[str]) -> str | None:
-    """Digest of the matching configured key, or None. Checks every digest
-    so the time taken does not depend on which one matched."""
+    """Digest of the matching configured key, or None. Uses hmac.compare_digest for
+    constant-time comparison to prevent timing attacks. Checks every digest in the
+    list so the comparison time does not depend on which one matched or whether
+    any matched."""
     presented_digest = hash_api_key(presented)
     found: str | None = None
     for digest in digests:

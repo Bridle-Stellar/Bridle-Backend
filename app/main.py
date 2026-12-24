@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from stellar_sdk.strkey import StrKey
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.database import init_db
 from app.logging_config import REQUEST_ID_HEADER, configure_logging, request_context_middleware
 from app.routers import health, metrics, policy, relay, transactions, x402
@@ -38,6 +38,7 @@ async def lifespan(app: FastAPI):
     client = SorobanContractClient(settings)
     app.state.soroban_client = client
     app.state.policy_cache = PolicyStateCache(client, settings.policy_cache_ttl_seconds)
+    app.state.x402_gates = set()
 
     if settings.bridle_contract_id and StrKey.is_valid_contract(settings.bridle_contract_id):
         try:
@@ -101,6 +102,7 @@ _protected = [Depends(limit_by_ip), Depends(require_api_key)]
 app.include_router(relay.router, dependencies=_protected)
 app.include_router(x402.router, dependencies=_protected)
 app.include_router(transactions.router, dependencies=_protected)
+app.include_router(agents.router, dependencies=_protected)
 app.include_router(policy.router, dependencies=[Depends(limit_by_ip)])
 app.include_router(health.router)  # probes: no key, no rate limit
 app.include_router(metrics.router, dependencies=_protected)

@@ -1,0 +1,210 @@
+{
+  "payments_enabled": [
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "GET an http(s) URL. If it demands payment (HTTP 402, x402), pay through Bridle, never more than `max_amount` (smallest units) and only if the on-chain policy approves, then return the response.",
+      "inputSchema": {
+        "properties": {
+          "max_amount": {
+            "description": "Most you will pay for this request, in the token's smallest units.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "max_amount"
+        ],
+        "type": "object"
+      },
+      "name": "fetch_paid_url",
+      "title": "GET a URL, paying x402 if asked"
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Read the agent's on-chain Bridle spending policy: allowlisted destinations, daily cap, per-call maximum, kill switch, and today's spend and remaining budget. Amounts are in the token's smallest unit.",
+      "inputSchema": {
+        "properties": {
+          "fresh": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_policy",
+      "title": "Read the spending policy"
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Total spent, the cap and the remaining budget for the current daily period.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "get_spend_summary",
+      "title": "Today's spend"
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Recent payment attempts logged by Bridle, newest first, with the reason for each rejection.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approved",
+                  "rejected"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_transactions",
+      "title": "Recent payment attempts"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Pay `amount` (integer, smallest units: 10000000 = 1.0 XLM or USDC) of `token` to the Stellar address `destination` through Bridle. The on-chain policy decides; a rejection is final for this request: do not retry it with a split or altered amount.",
+      "inputSchema": {
+        "properties": {
+          "amount": {
+            "description": "Smallest units of the token.",
+            "exclusiveMinimum": 0,
+            "type": "integer"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional note recorded with the payment."
+          },
+          "token": {
+            "default": "native",
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "name": "pay",
+      "title": "Pay a Stellar address"
+    }
+  ],
+  "read_only": [
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Read the agent's on-chain Bridle spending policy: allowlisted destinations, daily cap, per-call maximum, kill switch, and today's spend and remaining budget. Amounts are in the token's smallest unit.",
+      "inputSchema": {
+        "properties": {
+          "fresh": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_policy",
+      "title": "Read the spending policy"
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Total spent, the cap and the remaining budget for the current daily period.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "get_spend_summary",
+      "title": "Today's spend"
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Recent payment attempts logged by Bridle, newest first, with the reason for each rejection.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approved",
+                  "rejected"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_transactions",
+      "title": "Recent payment attempts"
+    }
+  ]
+}

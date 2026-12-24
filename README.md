@@ -1,6 +1,7 @@
 # Bridle Backend
 
 [![CI](https://github.com/Bridle-Stellar/Bridle-Backend/actions/workflows/ci.yml/badge.svg)](https://github.com/Bridle-Stellar/Bridle-Backend/actions/workflows/ci.yml)
+[![Coverage](https://codecov.io/gh/Bridle-Stellar/Bridle-Backend/branch/main/graph/badge.svg)](https://codecov.io/gh/Bridle-Stellar/Bridle-Backend)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Off-chain relayer/middleware for **Bridle**: lets a human set spending
@@ -34,6 +35,30 @@ from that contract's testnet deployment
 one approved and one rejected `check_and_record_spend`, and the emitted
 events. The fixtures are in `tests/fixtures/testnet_interface.py`. The
 decoders are strict: an unexpected shape is an error, never a default.
+
+## Compatibility
+
+Bridle Backend and `bridle-sdk` are versioned together. Bridle Contract
+releases separately with two numbers (see its
+[`docs/VERSIONING.md`](https://github.com/Bridle-Stellar/Bridle-Contract/blob/main/docs/VERSIONING.md)):
+a SemVer crate version (`version()`) and an integer interface revision
+(`supported_interface()`, absent in `v0.1.0`, which means revision `1`).
+
+| Backend | SDK (`bridle-sdk`) | Bridle Contract | Interface revision | Status | Notes |
+|---|---|---|---|---|---|
+| `0.2.0` (unreleased, `main`) | `0.2.0` | `v0.1.0` (`CAICNEKY…VUK5`) | `1` ([`INTERFACE.md`](https://github.com/Bridle-Stellar/Bridle-Contract/blob/main/docs/INTERFACE.md) at `d7a560b`) | **Supported (verified)** | Strict `ScVal` decoders and event ingestion verified against real testnet XDR (`tests/fixtures/testnet_interface.py`) in `tests/test_soroban_parsers.py`, `tests/test_policy_api.py`, and `tests/test_sync_worker.py`; write-proxy arg encoding for allowlist add and caps checked in `tests/test_policy_write_api.py`; in-process Backend + SDK flows verified in `tests/test_sdk_client.py`, `tests/test_relay_api.py`, `tests/test_x402_api.py`, and `sdk/tests/`; one recorded opt-in testnet run against `d7a560b` wasm ([docs/INTEGRATION_TESTING.md](docs/INTEGRATION_TESTING.md)). Requires Python 3.11+ (backend) and Python 3.10+ with `stellar-sdk>=15,<18` (SDK). |
+| `0.2.0` (unreleased, `main`) | `0.2.0` | `v0.2.0` (`CB37KG4I…PTPU`, `0dd7106`) | `2` (`supported_interface() == 2`) | **Unsupported (untested)** | Contract `v0.2.0` is deployed on testnet under a new contract ID (not an in-place upgrade of `v0.1.0`). This backend still targets revision `1`: no `v0.2.0` XDR fixtures or testnet runs exist here, `GET /ready` reports `"version_check": "unavailable"` (`tests/test_ready.py`), and `v0.2.0` functions (`version`, `supported_interface`, `preview_spend` / `POST /policy/preview`, `cancel_ownership_transfer`, `extend_ttl`) are not implemented. |
+| `0.2.0` (unreleased, `main`) | `0.2.0` | `main` (unreleased) | `3` (`supported_interface() == 3`) | **Incompatible (untested)** | Adds new `RejectReason` variants (`ExceedsAgentDailyCap`, `AgentPaused`) and loosening-delay / guardian / per-agent policy features not handled here. Strict decoding rejects unrecognized `RejectReason` variants with `SorobanCallError` (`tests/test_soroban_parsers.py`). |
+| `0.1.0` (`6640a7e`) | `0.1.0` | `v0.1.0` (`CAICNEKY…VUK5`) | `1` (`d7a560b`) | **Superseded** | Pre-auth baseline without API keys, rate limits, `/ready`, `/metrics`, Alembic migrations, or x402. `bridle-sdk` `0.1.0` lacked `api_key` support and declared `stellar-sdk>=11` before `0.2.0` raised the floor to `stellar-sdk>=15` for `SOROBAN_CREDENTIALS_ADDRESS_V2` decoding. Upgrading a `0.1.0` SQLite database into `0.2.0` is verified in `tests/test_migrations.py`; `0.1.0` itself is not tested in CI. |
+| Mixed (`0.1.0` ↔ `0.2.0`) | Mixed | Any | Any | **Unsupported (untested)** | CI only tests matching Backend and SDK versions from the same checkout (`tests/test_sdk_client.py`). Backend `0.2.0` requires `X-API-Key` on `/relay/*` (which SDK `0.1.0` cannot send unless `BRIDLE_AUTH_DISABLED=true`, refused in production); SDK `0.2.0`'s `fetch()` calls `/relay/x402/*`, which does not exist in Backend `0.1.0`. |
+
+**What is untested:**
+
+- **Contract `v0.2.0` (revision `2`) and revision `3`:** neither checked-in fixtures nor `tests/integration/` have been run against Contract `v0.2.0` (`CB37KG4I…PTPU`) or newer revisions. Do not point this backend at a `v0.2.0` contract expecting `version()` checks, `POST /policy/preview`, or verified compatibility.
+- **Mixed Backend and SDK versions:** cross-version pairs (`0.1.0` ↔ `0.2.0`) are never tested in CI.
+- **Unobserved v0.1.0 contract events and untested write-proxy routes:** `tests/fixtures/testnet_interface.py` holds real testnet XDR for `spend_approved`, `spend_rejected` (`ExceedsPerCallMax`, `KillSwitchActive`), `allowlist_entry_added`, and `kill_switch_toggled`; the other v0.1.0 events (`daily_cap_updated`, `per_call_max_updated`, `allowlist_entry_removed`, `agent_added`, `agent_removed`, `ownership_transfer_proposed`, `ownership_transferred`) have no recorded testnet fixtures here (all seven v0.1.0 `RejectReason` variants are covered with synthetic `ScVal`s in `tests/test_soroban_parsers.py`). Among write-proxy routes, `/policy/allowlist/add`, `/policy/daily-cap`, and `/policy/per-call-max` have unit tests (`tests/test_policy_write_api.py`) and `/policy/allowlist/add` + `/policy/kill-switch` ran in `tests/integration/`; `/policy/allowlist/remove`, `/policy/agents/*`, and `/policy/ownership/*` have no automated tests.
+- **Live testnet on every PR and mainnet:** CI runs against a faked Soroban client and checked-in v0.1.0 XDR fixtures (`tests/integration/` is opt-in and has one recorded run against Contract `v0.1.0` `d7a560b`). Mainnet is untested, and Bridle Contract has no mainnet deployment.
+- **Live x402 settlement:** `tests/test_x402_api.py` and `sdk/tests/test_x402_fetch.py` test the x402 routes and `BridleClient.fetch()` against mocked HTTP and RPC layers rather than a live x402 resource server or facilitator.
 
 ## Auth model
 
@@ -100,6 +125,14 @@ relay submits both calls. To pay an API that speaks x402 (HTTP 402 with a
 `PAYMENT-REQUIRED` header), use `BridleClient.fetch()` instead; see
 "Paying x402 APIs" below.
 
+**Idempotency keys.** Clients can send an `Idempotency-Key` header on
+`POST /relay/prepare` and `POST /relay/submit` so network retries do not
+submit a payment twice. Repeating a request with the same key and body
+within `IDEMPOTENCY_TTL_SECONDS` (default 24 hours) returns the stored
+response without re-running the chain call; reusing a key on the same
+endpoint with a different request body returns `409 Conflict`. Expired
+keys are automatically cleaned up.
+
 ## Architecture
 
 ```
@@ -130,7 +163,7 @@ Bridle Frontend (dashboard) ── reads only ──▶ /transactions/*, GET /po
 
 ## Tech stack
 
-- Python 3.11+, FastAPI, fully async (this sits in a payment hot path)
+- Python 3.10+, FastAPI, fully async (this sits in a payment hot path)
 - `stellar-sdk` for all Soroban RPC / transaction / authorization-entry work
 - SQLite via SQLAlchemy's async engine (`aiosqlite`), schema managed by
   Alembic. Postgres is untested: its driver is not a dependency and the
@@ -217,10 +250,12 @@ Notable ones:
 | `AUTH_ENTRY_VALIDITY_LEDGERS` | How long a prepared authorization entry stays valid for the agent to sign and return (~5 min default) |
 | `SYNC_POLL_INTERVAL_SECONDS` | How often the sync worker polls for new chain events |
 | `POLICY_CACHE_TTL_SECONDS` | How long a policy snapshot is reused before re-reading the chain for the local pre-check |
+| `IDEMPOTENCY_TTL_SECONDS` | How long (in seconds) an `Idempotency-Key` response is retained for `/relay/*` retries (default `86400`, 24 hours) |
 | `BRIDLE_API_KEYS` | Comma-separated SHA-256 digests of accepted API keys (see "Authentication and rate limits") |
 | `BRIDLE_ENV` | `development` (default), `test` or `production`; production refuses `BRIDLE_AUTH_DISABLED` |
 | `BRIDLE_AUTH_DISABLED` | Development only: skip API key checks (logged as a warning) |
 | `RATE_LIMIT_PER_IP` / `RATE_LIMIT_PER_KEY` / `RATE_LIMIT_WINDOW_SECONDS` | Request limits (defaults 120 per IP and 60 per key, per 60s) |
+| `MAX_REQUEST_BODY_BYTES` | Maximum allowed HTTP request body size in bytes (default `1048576` / 1 MiB; larger bodies return 413) |
 | `LOG_FORMAT` / `LOG_LEVEL` | `json` (default) or `text`; root log level |
 | `GIT_COMMIT_SHA` | Optional Git commit SHA returned by `GET /version` |
 
@@ -389,6 +424,7 @@ successful settlement.
 
 ```bash
 curl "http://localhost:8000/transactions?status=rejected&limit=20"
+curl "http://localhost:8000/transactions/export?format=csv&status=approved" -o transactions.csv
 curl "http://localhost:8000/transactions/summary"
 curl "http://localhost:8000/transactions/stats?bucket=day"
 curl "http://localhost:8000/transactions/{id}"
@@ -500,6 +536,14 @@ registered with Bridle Contract — see "Auth model" above for why the SDK
 needs it and what it does with it (signs locally, never transmits it).
 See `sdk/README.md` for the async variant and install instructions.
 
+### Vercel AI SDK
+
+JavaScript and TypeScript agents can use the HTTP API without the Python SDK.
+The JSON tool descriptor and an executable `tool()` example are in
+[docs/VERCEL_AI_SDK.md](docs/VERCEL_AI_SDK.md). The descriptor publishes
+`POST /relay/prepare` only; private signing keys stay in the trusted signing
+application and are never sent to the model or stored in the descriptor.
+
 ### Paying x402 APIs
 
 ```python
@@ -602,6 +646,12 @@ and the Docker base image.
   actual decode/validate/sign code paths run for real — only the network
   submission itself is faked. Covers approval, each rejection reason, and
   a tampered-amount request being caught before it reaches the chain.
+- `tests/test_policy_cache.py` — unit tests for the policy cache's TTL
+  arithmetic with a faked clock: hit inside the window, expiry at exactly
+  `policy_cache_ttl_seconds`, refresh-after-write (`?fresh=true` /
+  `invalidate()`) backing later cached reads, a failed chain read never
+  leaving a default behind, and concurrent cold or expired reads sharing a
+  single chain fetch.
 - `tests/test_policy_api.py` — `GET /policy` from real testnet XDR to
   JSON, cache hit vs `?fresh=true`, kill switch on, allowlist
   serialization, and 502 on chain failure/timeout (never a default policy).

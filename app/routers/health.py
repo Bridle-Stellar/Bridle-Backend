@@ -30,7 +30,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from stellar_sdk.strkey import StrKey
 
@@ -45,7 +45,17 @@ logger = logging.getLogger("bridle.health")
 router = APIRouter(tags=["meta"])
 
 
-@router.get("/health", summary="Liveness check")
+@router.get(
+    "/health",
+    summary="Liveness check",
+    description="Returns `{\"status\": \"ok\"}` if the HTTP process is alive. Does not check dependencies or count against rate limits.",
+    responses={
+        200: {
+            "description": "Service is alive.",
+            "content": {"application/json": {"example": {"status": "ok"}}},
+        }
+    },
+)
 async def health() -> dict:
     return {"status": "ok"}
 
@@ -70,7 +80,24 @@ async def version(
 @router.get(
     "/ready",
     response_model=ReadinessResponse,
-    responses={503: {"description": "At least one dependency check failed.", "model": ReadinessResponse}},
+    responses={
+        503: {
+            "description": "At least one dependency check failed.",
+            "model": ReadinessResponse,
+            "content": {
+                "application/json": {
+                    "example": {
+                        "status": "not_ready",
+                        "checks": {
+                            "database": {"ok": True},
+                            "rpc": {"ok": False, "error": "TimeoutError"},
+                            "contract": {"ok": True, "contract_id": "C...", "version_check": "unavailable"},
+                        },
+                    }
+                }
+            },
+        }
+    },
     summary="Readiness check",
     description="Checks the database, the Soroban RPC endpoint (and that it serves the configured network) and the contract configuration.",
 )
@@ -92,7 +119,7 @@ async def ready(
 
 async def _run_checks(db: AsyncSession, client: SorobanContractClient, settings: Settings) -> dict[str, Any]:
     async def database() -> dict[str, Any]:
-        await db.execute(text("SELECT 1"))
+        await db.execute(select(literal(1)))
         return {"ok": True}
 
     async def rpc() -> dict[str, Any]:

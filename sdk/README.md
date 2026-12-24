@@ -14,7 +14,10 @@ pip install -e sdk/
 Requires Python 3.10+ and `stellar-sdk` 15.0.0+ (the first release that
 decodes the `SOROBAN_CREDENTIALS_ADDRESS_V2` authorization entries the relay
 returns). CI tests the SDK on its own, without the server's dependencies, on
-Python 3.10 through 3.13. Not yet published to PyPI.
+Python 3.10 through 3.13. On every pull request CI also builds the wheel and
+installs it into clean virtualenvs to check that the base package imports
+without optional extras and that the `bridle-mcp` entry point works with the
+`[mcp]` extra. Not yet published to PyPI.
 
 ## Usage
 
@@ -30,7 +33,20 @@ except BridleRejected as e:
     print("blocked:", e.reason, e.message)  # e.g. "daily_cap_exceeded"
 ```
 
-An `async def` agent loop can use `await client.pay_async(...)` instead.
+An `async def` agent loop can use `BridleAsyncClient` (which mirrors the `BridleClient` API and supports `async with`) or `await client.pay_async(...)`:
+
+```python
+from bridle_sdk import BridleAsyncClient
+
+async with BridleAsyncClient(relay_url="https://your-bridle-instance", agent_secret_key="S...", api_key="brdl_...") as client:
+    result = await client.pay(destination="GDESTINATION...", amount="1000000", token="native")
+```
+
+For native XLM amounts, `decimal_to_stroops("1.25")` converts an exact
+decimal amount to `12500000` stroops, and `stroops_to_decimal(12500000)`
+returns an exact `Decimal`. These helpers reject floats, non-positive values,
+and amounts that cannot be represented at seven decimal places. `pay()`
+continues to accept integer stroops or their integer string representation.
 
 ### Typed responses
 
@@ -192,8 +208,19 @@ agent these tools:
 | `pay` | `BridleClient.pay_async()` | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
 | `fetch_paid_url` | `BridleClient.fetch_async()` (GET, pays x402 up to a required `max_amount`) | only with `BRIDLE_MCP_ENABLE_PAYMENTS=true` |
 
+It also exposes the read-only MCP resource `bridle://status` (`application/json`), which returns the current on-chain policy and remaining daily budget.
+
 ```bash
 pip install "bridle-sdk[mcp]"
+```
+
+The MCP tool list and schemas are snapshot-tested for both read-only and
+payments-enabled configurations. To regenerate the snapshot after reviewing
+an intentional tool change:
+
+```bash
+cd sdk
+python tests/mcp_schema_snapshot.py
 ```
 
 `bridle-mcp` runs as its own process, so give it its own environment if your

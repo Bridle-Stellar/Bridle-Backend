@@ -14,15 +14,18 @@ from bridle_sdk.models import PaymentResult, X402Payment
 from bridle_sdk.x402 import FetchResult, X402Error, X402PaymentFailed
 
 __all__ = [
+    "BridleAsyncClient",
     "BridleAuthError",
     "BridleClient",
     "BridleRateLimited",
     "BridleRejected",
     "BridleUpstreamError",
     "BridleVerificationError",
+    "decimal_to_stroops",
     "FetchResult",
     "PaymentResult",
     "X402Error",
     "X402Payment",
     "X402PaymentFailed",
+    "stroops_to_decimal",
 ]

@@ -91,6 +91,31 @@ def test_auth_disabled_is_refused_in_production():
         make_settings(bridle_auth_disabled=True, bridle_env="production")
 
 
+@pytest.mark.parametrize("rpc_url", ["not-a-url", "ftp://rpc.example", "https://"])
+def test_bad_rpc_url_is_refused_in_config(rpc_url):
+    with pytest.raises(ValidationError, match="SOROBAN_RPC_URL"):
+        make_settings(soroban_rpc_url=rpc_url)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("policy_cache_ttl_seconds", -1),
+        ("auth_entry_validity_ledgers", -1),
+        ("sync_poll_interval_seconds", -1),
+        ("request_timeout_seconds", -1),
+        ("rate_limit_per_ip", 0),
+        ("rate_limit_per_key", 0),
+        ("rate_limit_window_seconds", -1),
+        ("ready_check_timeout_seconds", -1),
+        ("ready_cache_seconds", -1),
+    ],
+)
+def test_negative_or_nonpositive_numbers_are_refused(field, value):
+    with pytest.raises(ValidationError):
+        make_settings(**{field: value})
+
+
 def test_raw_keys_are_refused_in_config():
     with pytest.raises(ValidationError, match="SHA-256 hex digests"):
         make_settings(bridle_api_keys="my-plaintext-key")
@@ -109,6 +134,39 @@ def test_match_api_key():
     assert match_api_key("b", digests) == digests[1]
     assert match_api_key("c", digests) is None
     assert match_api_key("b", []) is None
+
+
+def test_match_api_key_uses_constant_time_comparison(monkeypatch):
+    """Verify that match_api_key uses hmac.compare_digest for timing-safe comparison.
+    This ensures the comparison takes the same time whether or not, and wherever,
+    a digest matches, preventing timing attacks."""
+    import hmac
+
+    compare_digest_calls = []
+    original_compare_digest = hmac.compare_digest
+
+    def tracked_compare_digest(a, b):
+        compare_digest_calls.append((a, b))
+        return original_compare_digest(a, b)
+
+    monkeypatch.setattr(hmac, "compare_digest", tracked_compare_digest)
+
+    digests = [hash_api_key("a"), hash_api_key("b"), hash_api_key("c")]
+
+    # Test match found
+    compare_digest_calls.clear()
+    result = match_api_key("b", digests)
+    assert result == digests[1]
+    # Verify hmac.compare_digest was called for each digest
+    assert len(compare_digest_calls) == 3
+    # Verify it checks all digests even after finding a match (constant time)
+
+    # Test no match
+    compare_digest_calls.clear()
+    result = match_api_key("x", digests)
+    assert result is None
+    # Verify hmac.compare_digest was called for each digest
+    assert len(compare_digest_calls) == 3
 
 
 # -- rate limiting --------------------------------------------------------------------

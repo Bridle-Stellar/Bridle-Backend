@@ -339,3 +339,13 @@ def test_tampered_spend_entry_is_refused_before_authorize(world):
     with pytest.raises(BridleVerificationError):
         _client().fetch(API)
     assert w.relay_calls() == ["/relay/x402/prepare"]
+
+
+def test_fetch_passes_resource_and_exposes_resource_url(world):
+    approved = {**APPROVED, "resource_url": API}
+    w = world(authorize=lambda: httpx.Response(200, json=approved))
+    result = _client().fetch(f"{API}?token=secret")
+    assert result.payment is not None
+    assert result.payment.resource_url == API
+    relay_bodies = [json.loads(r.content) for r in w.requests if r.url.host == "relay.test"]
+    assert all(b["resource"] == f"{API}?token=secret" for b in relay_bodies)

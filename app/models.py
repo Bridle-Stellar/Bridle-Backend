@@ -10,11 +10,50 @@ to read.
 import enum
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import DateTime, Enum, Float, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+
+AGENT_LABEL_MAX_LENGTH = 64
+
+
+class StroopAmount(TypeDecorator):
+    """Exact integer token amount (stroops/smallest unit).
+
+    Stored as Numeric(38, 0) so values above 2^53 keep full precision on all
+    backends. Binds/returns as Python int (never float) to avoid JS/SQLite
+    float rounding.
+    """
+
+    impl = Numeric(38, 0)
+    cache_ok = True
+
+    def bind_processor(self, dialect):
+        # Bypass Numeric's default processor which can route through float and
+        # lose precision for integers > 2^53 (notably on SQLite).
+        def process(value):
+            if value is None:
+                return None
+            if isinstance(value, float):
+                raise TypeError("amount must be an integer, not float")
+            return int(value)
+
+        return process
+
+    def result_processor(self, dialect, coltype):
+        def process(value):
+            if value is None:
+                return None
+            # value may be int (sqlite) or Decimal (postgres numeric).
+            if isinstance(value, float):
+                # Should not happen given bind_processor, but avoid silent loss.
+                return int(Decimal(str(value)))
+            return int(value)
+
+        return process
 
 
 def _uuid() -> str:
@@ -68,7 +107,7 @@ class Transaction(Base):
     agent: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     destination: Mapped[str] = mapped_column(String(64), index=True)
     token: Mapped[str] = mapped_column(String(64), index=True)
-    amount: Mapped[float] = mapped_column(Float)
+    amount: Mapped[int] = mapped_column(StroopAmount)
 
     status: Mapped[PaymentStatus] = mapped_column(Enum(PaymentStatus), index=True)
     rejection_reason: Mapped[str | None] = mapped_column(Enum(RejectionReason), nullable=True)
@@ -95,6 +134,15 @@ class Transaction(Base):
         Index("ix_transactions_destination_created_at", "destination", "created_at"),
         UniqueConstraint("contract_tx_hash", name="uq_transactions_contract_tx_hash"),
     )
+
+
+class AgentLabel(Base):
+    """Optional server-side display label for a registered agent address."""
+
+    __tablename__ = "agent_labels"
+
+    agent: Mapped[str] = mapped_column(String(64), primary_key=True)
+    label: Mapped[str] = mapped_column(String(AGENT_LABEL_MAX_LENGTH))
 
 
 class ContractEvent(Base):
@@ -130,3 +178,22 @@ class SyncCursor(Base):
     id: Mapped[str] = mapped_column(String(16), primary_key=True, default=lambda: "default")
     last_ledger: Mapped[int] = mapped_column(default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class IdempotencyRecord(Base):
+    """Stored response for a relay request keyed by client-supplied Idempotency-Key.
+
+    Scoped by (key, endpoint) so a client can reuse the same key across
+    /relay/prepare and /relay/submit without colliding, while repeating the
+    same endpoint with a different body is rejected with 409 Conflict.
+    """
+
+    __tablename__ = "idempotency_keys"
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    endpoint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status_code: Mapped[int] = mapped_column(Integer)
+    response_body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
