@@ -10,10 +10,11 @@ tests/fixtures/v0_1_schema.sql. Rows written by v0.1 must survive.
 import sqlite3
 from pathlib import Path
 
+import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect, text
+from sqlalchemy import Column, Integer, MetaData, Table, inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.models  # noqa: F401 - registers tables
@@ -39,6 +40,15 @@ async def _state(engine) -> tuple[str | None, list, set[str]]:
         return await connection.run_sync(read)
 
 
+def _assert_no_model_drift(diff: list) -> None:
+    if diff:
+        raise AssertionError(
+            "ORM models in app/models.py do not match Alembic migrations/head. "
+            'Run `alembic revision --autogenerate -m "..."` to add a migration. '
+            f"Detected diff: {diff!r}"
+        )
+
+
 async def test_empty_database_migrates_to_head_matching_models(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'fresh.db'}")
     await migrate(engine)
@@ -46,8 +56,28 @@ async def test_empty_database_migrates_to_head_matching_models(tmp_path):
     await engine.dispose()
 
     assert revision == _head()
-    assert diff == []
+    _assert_no_model_drift(diff)
     assert {"transactions", "contract_events", "sync_cursor", "alembic_version"} <= tables
+
+
+async def test_model_drift_fails_with_helpful_message(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'drift.db'}")
+    await migrate(engine)
+
+    drifted = MetaData()
+    for table in Base.metadata.tables.values():
+        table.to_metadata(drifted)
+    Table("unmigrated_drift_check", drifted, Column("id", Integer, primary_key=True))
+
+    async with engine.connect() as connection:
+        diff = await connection.run_sync(
+            lambda conn: compare_metadata(MigrationContext.configure(conn, opts={"compare_type": True}), drifted)
+        )
+    await engine.dispose()
+
+    with pytest.raises(AssertionError, match="alembic revision --autogenerate") as exc_info:
+        _assert_no_model_drift(diff)
+    assert "unmigrated_drift_check" in str(exc_info.value)
 
 
 async def test_v0_1_database_is_adopted_and_keeps_its_rows(tmp_path):
@@ -81,7 +111,7 @@ async def test_v0_1_database_is_adopted_and_keeps_its_rows(tmp_path):
     await engine.dispose()
 
     assert revision == _head()
-    assert diff == []
+    _assert_no_model_drift(diff)
     assert tuple(tx) == ("APPROVED", 5.0)
     assert cursor == 123
     assert event == 456
@@ -101,7 +131,7 @@ async def test_migrate_is_idempotent(tmp_path):
     revision, diff, _ = await _state(engine)
     await engine.dispose()
     assert revision == _head()
-    assert diff == []
+    _assert_no_model_drift(diff)
 
 
 def test_baseline_revision_is_the_first_one():

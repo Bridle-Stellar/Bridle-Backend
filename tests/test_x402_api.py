@@ -56,6 +56,16 @@ async def test_asset_must_be_a_contract(client):
 async def test_x402_routes_require_an_api_key(client):
     assert (await client.post("/relay/x402/prepare", json=_body(), headers={"X-API-Key": ""})).status_code == 401
     assert (await client.post("/relay/x402/authorize", json={}, headers={"X-API-Key": ""})).status_code == 401
+    assert (await client.post("/relay/x402/settlement", json={}, headers={"X-API-Key": ""})).status_code == 401
+
+
+async def _approve(client) -> str:
+    prepared = (await client.post("/relay/x402/prepare", json=_body())).json()
+    response = await client.post(
+        "/relay/x402/authorize", json={**_body(), "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT)}
+    )
+    assert response.status_code == 200
+    return response.json()["transaction_id"]
 
 
 async def test_authorize_records_the_spend_without_moving_funds(client, fake_client, session_factory):
@@ -65,10 +75,87 @@ async def test_authorize_records_the_spend_without_moving_funds(client, fake_cli
     )
     assert response.status_code == 200
     assert response.json()["status"] == "approved"
+    assert response.json()["settlement_tx_hash"] is None
     assert len(fake_client.spend_calls) == 1
     assert fake_client.transfer_calls == []  # the facilitator settles x402 payments, not this relay
     (row,) = await _rows(session_factory)
     assert row.status == PaymentStatus.APPROVED and row.detail == X402_DETAIL and row.payment_tx_hash is None
+    assert row.settlement_tx_hash is None
+
+
+async def test_authorize_accepts_an_optional_settlement_tx_hash(client, session_factory):
+    prepared = (await client.post("/relay/x402/prepare", json=_body())).json()
+    response = await client.post(
+        "/relay/x402/authorize",
+        json={
+            **_body(),
+            "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT),
+            "settlement_tx_hash": "AB" * 32,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["settlement_tx_hash"] == "ab" * 32
+    (row,) = await _rows(session_factory)
+    assert row.settlement_tx_hash == "ab" * 32
+
+
+async def test_authorize_rejects_a_malformed_settlement_tx_hash(client, fake_client):
+    prepared = (await client.post("/relay/x402/prepare", json=_body())).json()
+    response = await client.post(
+        "/relay/x402/authorize",
+        json={
+            **_body(),
+            "spend_auth_entry_xdr": sign_entry(prepared["spend_auth_entry_xdr"], AGENT),
+            "settlement_tx_hash": "not-a-hash",
+        },
+    )
+    assert response.status_code == 400
+    assert fake_client.spend_calls == []
+
+
+async def test_settlement_endpoint_stores_hash_and_exposes_it(client, session_factory):
+    tx_id = await _approve(client)
+    response = await client.post("/relay/x402/settlement", json={"transaction_id": tx_id, "settlement_tx_hash": "EF" * 32})
+    assert response.status_code == 200
+    assert response.json()["id"] == tx_id
+    assert response.json()["settlement_tx_hash"] == "ef" * 32
+
+    (row,) = await _rows(session_factory)
+    assert row.settlement_tx_hash == "ef" * 32
+
+    single = (await client.get(f"/transactions/{tx_id}")).json()
+    assert single["settlement_tx_hash"] == "ef" * 32
+    listed = (await client.get("/transactions")).json()
+    assert listed["items"][0]["settlement_tx_hash"] == "ef" * 32
+
+
+async def test_settlement_endpoint_validates_hash_format(client):
+    tx_id = await _approve(client)
+    response = await client.post("/relay/x402/settlement", json={"transaction_id": tx_id, "settlement_tx_hash": "abc"})
+    assert response.status_code == 400
+
+
+async def test_settlement_endpoint_unknown_transaction(client):
+    response = await client.post("/relay/x402/settlement", json={"transaction_id": "missing", "settlement_tx_hash": "ef" * 32})
+    assert response.status_code == 404
+
+
+async def test_settlement_endpoint_refuses_a_rejected_transaction(client, session_factory):
+    response = await client.post("/relay/x402/prepare", json=_body(pay_to=OTHER_DESTINATION))
+    assert response.status_code == 403
+    (row,) = await _rows(session_factory)
+    response = await client.post("/relay/x402/settlement", json={"transaction_id": row.id, "settlement_tx_hash": "ef" * 32})
+    assert response.status_code == 400
+
+
+async def test_settlement_endpoint_is_idempotent_and_refuses_conflicts(client):
+    tx_id = await _approve(client)
+    first = await client.post("/relay/x402/settlement", json={"transaction_id": tx_id, "settlement_tx_hash": "ef" * 32})
+    assert first.status_code == 200
+    same = await client.post("/relay/x402/settlement", json={"transaction_id": tx_id, "settlement_tx_hash": "EF" * 32})
+    assert same.status_code == 200
+    conflict = await client.post("/relay/x402/settlement", json={"transaction_id": tx_id, "settlement_tx_hash": "aa" * 32})
+    assert conflict.status_code == 409
 
 
 async def test_authorize_reports_a_chain_rejection(client, fake_client):
@@ -185,13 +272,16 @@ def _sdk() -> BridleClient:
     )  # fmt: skip
 
 
-async def test_fetch_end_to_end_approved(client, fake_client, routed):
+async def test_fetch_end_to_end_approved(client, fake_client, session_factory, routed):
     router = routed(ALLOWLISTED_DESTINATION)
     result = await _sdk().fetch_async("https://paid.example/x")
     assert result.response.json() == {"ok": True}
     assert result.payment.settlement["success"] is True
+    assert result.payment.settlement_tx_hash == "ef" * 32
     assert len(fake_client.spend_calls) == 1
     assert [("PAYMENT-SIGNATURE" in r.headers) for r in router.paid_requests] == [False, True]
+    (row,) = await _rows(session_factory)
+    assert row.settlement_tx_hash == "ef" * 32
 
 
 async def test_fetch_end_to_end_rejected_never_pays(client, fake_client, routed):

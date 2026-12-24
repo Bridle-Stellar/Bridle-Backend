@@ -33,6 +33,21 @@ class Settings(BaseSettings):
         default="",
         description="Contract ID of the deployed Bridle Contract instance this backend guards.",
     )
+    expected_contract_version: str = Field(
+        default="0.2.0",
+        description="Expected Bridle Contract version returned by version(). Empty skips the version equality check.",
+    )
+    expected_contract_interface: str = Field(
+        default="",
+        description="Optional expected interface returned by supported_interface(). Empty skips the interface equality check.",
+    )
+    contract_version_mismatch_action: Literal["warn", "fail"] = Field(
+        default="warn",
+        description=(
+            "Action when the deployed contract's version/interface does not match expected config "
+            "(or cannot be read): 'warn' logs a warning; 'fail' fails startup and marks GET /ready as not_ready."
+        ),
+    )
 
     # --- Relayer signing key -------------------------------------------------
     # AUTH MODEL (confirmed against Bridle Contract's README — see this repo's
@@ -179,6 +194,12 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", description="Root log level (DEBUG, INFO, WARNING, ...).")
     log_format: Literal["json", "text"] = Field(
         default="json", description="'json' for one JSON object per line; 'text' for local reading."
+    )
+
+    # --- Build info ----------------------------------------------------------------------
+    git_commit_sha: str | None = Field(
+        default=None,
+        description="Git commit SHA of the running build, served by GET /version.",
     )
 
     @model_validator(mode="after")

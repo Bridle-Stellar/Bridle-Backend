@@ -1,5 +1,5 @@
 """
-API key auth, rate limiting, request IDs and log redaction (app/security.py,
+API key auth, rate limiting, security headers, request IDs and log redaction (app/security.py,
 app/logging_config.py).
 """
 
@@ -7,13 +7,14 @@ import json
 import logging
 
 import pytest
+from fastapi import Request, Response
 from pydantic import ValidationError
 from stellar_sdk import Keypair
 
 from app.deps import get_app_settings
 from app.logging_config import JsonFormatter, RedactingFilter, redact
 from app.main import app
-from app.security import API_KEY_HEADER, RateLimiter, RateLimiters, hash_api_key, match_api_key
+from app.security import API_KEY_HEADER, RateLimiter, RateLimiters, hash_api_key, match_api_key, security_headers_middleware
 from tests.conftest import TEST_API_KEY, make_settings
 
 PROTECTED = [("GET", "/transactions"), ("GET", "/transactions/summary"), ("POST", "/relay/prepare"), ("POST", "/relay/submit")]
@@ -191,6 +192,70 @@ def test_idle_buckets_are_pruned():
     now[0] = 5.0
     limiter.hit("fresh")
     assert list(limiter._buckets) == ["fresh"]
+
+
+# -- security headers -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status"),
+    [
+        ("GET", "/transactions", 200),
+        ("GET", "/transactions/summary", 200),
+        ("GET", "/policy", 200),
+        ("GET", "/metrics", 200),
+        ("GET", "/health", 200),
+        ("GET", "/transactions/does-not-exist", 404),
+        ("GET", "/no-such-route", 404),
+        ("POST", "/relay/prepare", 422),
+    ],
+)
+async def test_api_responses_are_nosniff_and_never_stored(client, method, path, status):
+    response = await client.request(method, path)
+    assert response.status_code == status
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+async def test_401_and_429_carry_security_headers(client):
+    _use_settings(rate_limit_per_ip=1)
+    unauthorized = await client.get("/transactions", headers={API_KEY_HEADER: "wrong"})
+    limited = await client.get("/transactions")
+    assert [unauthorized.status_code, limited.status_code] == [401, 429]
+    for response in (unauthorized, limited):
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Cache-Control"] == "no-store"
+
+
+async def test_cors_preflight_carries_security_headers(client):
+    headers = {"Origin": "http://localhost:3000", "Access-Control-Request-Method": "GET"}
+    response = await client.options("/transactions", headers=headers)
+    assert "Access-Control-Allow-Methods" in response.headers  # answered by CORS, not by a route
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+
+@pytest.mark.parametrize(
+    ("path", "content_type"),
+    [("/docs", "text/html"), ("/docs/oauth2-redirect", "text/html"), ("/redoc", "text/html"), ("/openapi.json", "application/json")],
+)
+async def test_api_docs_still_load_and_stay_cacheable(client, path, content_type):
+    response = await client.get(path)
+    assert response.status_code == 200
+    # nosniff makes browsers trust this type, so it has to be the right one.
+    assert response.headers["Content-Type"].startswith(content_type)
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert "Cache-Control" not in response.headers
+    # Swagger UI and ReDoc load from a CDN with inline scripts; a CSP would block them.
+    assert "Content-Security-Policy" not in response.headers
+
+
+async def test_a_route_can_set_its_own_cache_control():
+    async def call_next(_request):
+        return Response(headers={"Cache-Control": "max-age=60"})
+
+    request = Request({"type": "http", "method": "GET", "path": "/anything", "headers": [], "query_string": b"", "server": ("test", 80)})
+    response = await security_headers_middleware(request, call_next)
+    assert response.headers["Cache-Control"] == "max-age=60"
 
 
 # -- request IDs and logs ---------------------------------------------------------------
