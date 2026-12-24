@@ -18,6 +18,7 @@ if int(metadata.version("mcp").split(".")[0]) < 2:
     pytest.skip("bridle-mcp needs mcp 2.x; this environment has 1.x (crewai pins it)", allow_module_level=True)
 
 from mcp import Client  # noqa: E402
+from mcp_schema_snapshot import SNAPSHOT_PATH, collect_tool_schemas  # noqa: E402
 from tool_fakes import RELAY, FakeBridle, Relay  # noqa: E402
 
 from bridle_sdk import BridleRejected, BridleVerificationError, PaymentResult, X402PaymentFailed  # noqa: E402
@@ -64,6 +65,11 @@ async def test_payment_tools_are_opt_in_and_marked_as_spending():
         assert a.read_only_hint is False and a.destructive_hint is True and a.idempotent_hint is False
 
 
+async def test_tool_schemas_match_snapshot():
+    expected = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+    assert await collect_tool_schemas() == expected
+
+
 async def test_no_tool_takes_a_secret_or_a_policy_override():
     tools = await _tools(build_server(PAYING, client=FakeBridle(), http_factory=Relay().factory()))
     params = {p for t in tools.values() for p in t.input_schema.get("properties", {})}
@@ -98,6 +104,45 @@ async def test_relay_errors_are_tool_errors():
     result = await _call(build_server(MCPSettings(relay_url=RELAY), http_factory=relay.factory()), "get_spend_summary", {})
     assert result.is_error
     assert "502" in _text(result)
+
+
+async def test_status_resource_is_listed_and_returns_policy_json():
+    policy_body = {
+        "token": "native",
+        "daily_cap": 1000,
+        "per_call_max": 200,
+        "spent_today": 100,
+        "remaining_today": 900,
+        "kill_switch_active": False,
+    }
+    relay = Relay(body=policy_body)
+    server = build_server(MCPSettings(relay_url=RELAY), http_factory=relay.factory())
+
+    async with Client(server) as c:
+        listed = await c.list_resources()
+        by_uri = {str(r.uri): r for r in listed.resources}
+        assert "bridle://status" in by_uri
+        assert by_uri["bridle://status"].mime_type == "application/json"
+
+        read_result = await c.read_resource("bridle://status")
+
+    assert len(read_result.contents) == 1
+    content = read_result.contents[0]
+    assert str(content.uri) == "bridle://status"
+    assert content.mime_type == "application/json"
+    assert json.loads(content.text) == policy_body
+    (request,) = relay.requests
+    assert request.url.path == "/policy"
+    assert request.headers["X-API-Key"] == "brdl_test"
+
+
+async def test_status_resource_surfaces_relay_errors():
+    relay = Relay(status=502, body={"detail": {"error": "policy_unavailable"}})
+    server = build_server(MCPSettings(relay_url=RELAY), http_factory=relay.factory())
+
+    async with Client(server) as c:
+        with pytest.raises(Exception, match="502"):
+            await c.read_resource("bridle://status")
 
 
 async def test_pay_approved():

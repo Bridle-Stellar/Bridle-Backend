@@ -6,8 +6,8 @@ versioned together. The format follows
 
 ## [0.2.0] - unreleased
 
-Targets Bridle Contract **v0.1.0** (`CAICNEKY…VUK5` on testnet). Contract
-v0.2.0 compatibility and `POST /policy/preview` are not in this release.
+Targets Bridle Contract **v0.2.0**. Adds `preview_spend`, `cancel_ownership_transfer`,
+`extend_ttl` and changes some event shapes.
 
 ### Breaking
 
@@ -28,6 +28,13 @@ v0.2.0 compatibility and `POST /policy/preview` are not in this release.
 
 ### Added
 
+- **`preview_spend`** function and endpoint: simulates `check_and_record_spend`
+  without recording on-chain, returning the expected spend outcome so callers
+  can decide whether to proceed.
+- **`cancel_ownership_transfer`** function and endpoint: cancels a pending
+  ownership transfer.
+- **`extend_ttl`** function and endpoint: extends the authorization entry TTL
+  for a given authorizer.
 - x402: `BridleClient.fetch()` / `fetch_async()` pay HTTP 402 (x402 v2,
   Stellar `exact` scheme) APIs after Bridle's on-chain check, through
   `POST /relay/x402/prepare` and `/relay/x402/authorize`. This is a gate
@@ -41,6 +48,8 @@ v0.2.0 compatibility and `POST /policy/preview` are not in this release.
   from the `/health` liveness check.
 - `GET /metrics` (Prometheus), with route templates, never IDs, as labels.
 - Request IDs (`X-Request-ID`) and JSON logs with secret redaction.
+- Security headers: `X-Content-Type-Options: nosniff`, and
+  `Cache-Control: no-store` on everything but the API docs.
 - Alembic migrations, run at startup. A v0.1 database is adopted
   automatically (stamped at the initial revision, then upgraded).
 - Dockerfile (non-root, hash-pinned install), `docker-compose.yml` for
@@ -48,12 +57,12 @@ v0.2.0 compatibility and `POST /policy/preview` are not in this release.
   SQLite backups).
 - SDK: `BridleClient(api_key=...)`, `BridleAuthError` (401) and
   `BridleRateLimited` (429, with `retry_after`).
-- README: compatibility table mapping Backend and SDK versions against
-  Bridle Contract versions and interface revisions, noting verified
-  behavior and untested combinations.
+- SDK API reference, generated from docstrings with pdoc and built in CI.
 
 ### Changed
 
+- **Event shapes:** updated data formats for `preview_spend`, `cancel_ownership_transfer`,
+  `extend_ttl` events, and some existing events reflect v0.2.0 contract changes.
 - Dependencies are bounded in `requirements*.txt` and installed from
   hash-pinned `requirements*.lock` files.
 - CI: ruff format, mypy, coverage floor, an SDK-only job on Python
@@ -65,5 +74,11 @@ v0.2.0 compatibility and `POST /policy/preview` are not in this release.
 
 - `SorobanContractClient.get_policy_state`, `ErrorResponse` and other
   unused code.
+
+### Compatibility
+
+- v0.1.0 contract calls continue to work via strict parsers that raise
+  `SorobanCallError` on missing/wrong fields. New v0.2.0 fields are optional
+  in the parsers so v0.1.0 results are not rejected when upgrading RPC endpoints.
 
 [0.2.0]: https://github.com/Bridle-Stellar/Bridle-Backend/compare/6640a7e...v0.2.0
