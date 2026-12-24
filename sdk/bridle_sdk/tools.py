@@ -82,17 +82,23 @@ class BridleTools:
 
     @property
     def payments_enabled(self) -> bool:
+        """Whether `pay` and `fetch_paid_url` can be used."""
         return self._client is not None
 
     # -- read-only ------------------------------------------------------------------
 
     async def get_policy(self, fresh: bool = False) -> dict:
+        """The on-chain spending policy and today's spend. `fresh` bypasses the
+        relay's short cache and reads the chain now."""
         return await self._relay_get("/policy", {"fresh": "true" if fresh else "false"})
 
     async def get_spend_summary(self) -> dict:
+        """Total spent, the cap and the remaining budget for the current daily period."""
         return await self._relay_get("/transactions/summary")
 
     async def list_transactions(self, status: str | None = None, limit: int = 20) -> dict:
+        """Recent payment attempts, newest first. `status` is "approved",
+        "rejected" or None for both; `limit` is 1 to 200."""
         if status not in (None, "approved", "rejected"):
             raise BridleToolError("status must be 'approved', 'rejected' or omitted.")
         if not 1 <= limit <= MAX_PAGE:
@@ -105,6 +111,9 @@ class BridleTools:
     # -- payments -------------------------------------------------------------------
 
     async def pay(self, destination: str, amount: int, token: str = "native", resource: str | None = None) -> dict:
+        """Pay `amount` (smallest units) of `token` to `destination` through
+        Bridle. Raises BridleToolError if the policy rejects it, or if
+        payments are not enabled."""
         client = self._payments()
         if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
             raise BridleToolError("amount must be a positive integer in the token's smallest unit.")
@@ -122,6 +131,9 @@ class BridleTools:
         }
 
     async def fetch_paid_url(self, url: str, max_amount: int) -> dict:
+        """GET `url`, paying an x402 demand of up to `max_amount` (smallest
+        units) through Bridle. Text bodies are cut to 20,000 characters;
+        for other content only the size is returned."""
         client = self._payments()
         if not url.startswith(("https://", "http://")):
             raise BridleToolError("url must be an http(s) URL.")
