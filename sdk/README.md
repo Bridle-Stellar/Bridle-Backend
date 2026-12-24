@@ -14,7 +14,10 @@ pip install -e sdk/
 Requires Python 3.10+ and `stellar-sdk` 15.0.0+ (the first release that
 decodes the `SOROBAN_CREDENTIALS_ADDRESS_V2` authorization entries the relay
 returns). CI tests the SDK on its own, without the server's dependencies, on
-Python 3.10 through 3.13. Not yet published to PyPI.
+Python 3.10 through 3.13. On every pull request CI also builds the wheel and
+installs it into clean virtualenvs to check that the base package imports
+without optional extras and that the `bridle-mcp` entry point works with the
+`[mcp]` extra. Not yet published to PyPI.
 
 ## Usage
 
