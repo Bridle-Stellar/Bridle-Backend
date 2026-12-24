@@ -53,6 +53,32 @@ async def test_rpc_on_another_network_is_503(client, fake_client):
     assert "Public Global" in response.json()["checks"]["rpc"]["error"]
 
 
+async def test_ledger_clock_drift_over_threshold_is_503(client, fake_client):
+    import time
+
+    _use_settings(ready_ledger_clock_drift_threshold_seconds=5)
+
+    async def stale_ledger_time():
+        return int(time.time()) - 60
+
+    fake_client.latest_ledger_close_time = stale_ledger_time
+    response = await client.get("/ready")
+    assert response.status_code == 503
+    rpc = response.json()["checks"]["rpc"]
+    assert rpc["ok"] is False
+    assert rpc["ledger_clock_drift_seconds"] >= 59
+    assert rpc["ledger_clock_drift_threshold_seconds"] == 5
+
+
+async def test_ledger_clock_drift_within_threshold_is_reported(client, fake_client):
+    _use_settings(ready_ledger_clock_drift_threshold_seconds=30)
+    response = await client.get("/ready")
+    assert response.status_code == 200
+    rpc = response.json()["checks"]["rpc"]
+    assert rpc["ok"] is True
+    assert abs(rpc["ledger_clock_drift_seconds"]) <= 1
+
+
 @pytest.mark.parametrize(("contract_id", "message"), [("", "not set"), ("CNOTAREALCONTRACT", "not a valid")])
 async def test_bad_contract_config_is_503(client, contract_id, message):
     _use_settings(bridle_contract_id=contract_id)

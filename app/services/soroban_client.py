@@ -287,6 +287,12 @@ class SorobanContractClient:
         health = await self._server.get_latest_ledger()
         return health.sequence
 
+    async def latest_ledger_close_time(self) -> int:
+        """Latest ledger close time as a Unix timestamp in seconds."""
+        latest = await self._server.get_latest_ledger()
+        ledgers = await self._server.get_ledgers(start_ledger=latest.sequence, limit=1)
+        return ledgers.latest_ledger_close_time
+
     async def fetch_new_events(self, start_ledger: int, limit: int = 100) -> list[RawContractEvent]:
         response = await self._server.get_events(
             start_ledger=start_ledger,

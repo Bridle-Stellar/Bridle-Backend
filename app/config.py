@@ -206,6 +206,11 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: float = Field(default=60.0, gt=0, description="Window the two limits above are measured over.")
 
     ready_check_timeout_seconds: float = Field(default=3.0, gt=0, description="Time budget for each dependency check in GET /ready.")
+    ready_ledger_clock_drift_threshold_seconds: float = Field(
+        default=30.0,
+        ge=0,
+        description="Maximum absolute difference between server UTC time and latest ledger close time before GET /ready fails.",
+    )
     ready_cache_seconds: float = Field(
         default=2.0,
         ge=0,
