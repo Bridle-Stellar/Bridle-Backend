@@ -69,6 +69,15 @@ No existing response field was renamed or removed. Two things are new in
   the API" rather than as missing a hash.
 - Rejected x402 attempts look like any other rejection (`rejection_reason`).
 
+### Amounts are exact decimal strings (issue #73)
+
+Transaction amounts are integer stroops (token smallest units). To avoid
+precision loss for values above 2^53, `amount` in `/transactions` items and
+`total_spent` / `cap` / `remaining` / `approved_amount` in
+`/transactions/summary` and `/transactions/stats` are now returned as
+**decimal strings** (e.g. `"1000000"`), not JSON numbers. Parse them as
+integers/big integers on the client; do not treat them as floats.
+
 ## Error format
 
 Errors use FastAPI's `{"detail": ...}` envelope. `detail` is one of:

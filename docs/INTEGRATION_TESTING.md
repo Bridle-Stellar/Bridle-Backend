@@ -3,12 +3,15 @@
 The unit suite (`pytest`) never touches a network: Soroban RPC is faked
 and decoders are pinned to recorded testnet XDR. This page covers the
 other half, which is running the backend against a real Bridle Contract
-on testnet. You can do that two ways:
+on testnet. You can do that three ways:
 
 1. **Automated, self-provisioning (recommended):** `tests/integration/`
    deploys its own fresh contract instance and drives this backend with
    the real SDK. It needs no keys or secrets.
-2. **Manual:** point a running backend at a contract you control and call
+2. **Quick check:** `scripts/smoke_testnet.py` reads an existing
+   deployment — policy, today's spend, and a read-only `preview_spend` —
+   without signing anything.
+3. **Manual:** point a running backend at a contract you control and call
    `client.pay()` yourself.
 
 ## 1. Automated: `tests/integration/`
@@ -106,7 +109,56 @@ it either reaches testnet and passes, or fails.
 Testnet is reset periodically, so that contract will eventually stop
 resolving. That's expected, because every run deploys its own.
 
-## 2. Manual: your own deployment
+## 2. Quick check: `scripts/smoke_testnet.py`
+
+For a deployment that already exists — someone else's, or one you run —
+this reads it without touching it. It prints the contract's
+`get_policy()` and `get_spend_status()`, then runs a read-only
+`preview_spend()` for one agent and payee and prints the outcome. It never
+signs, submits or moves funds, so it needs no secret key: only addresses
+and an amount.
+
+It is opt-in. Without `BRIDLE_SMOKE=1` it prints a skip notice and exits 0.
+
+```bash
+BRIDLE_SMOKE=1 BRIDLE_CONTRACT_ID=C... python scripts/smoke_testnet.py
+```
+
+PowerShell:
+
+```powershell
+$env:BRIDLE_SMOKE = "1"
+$env:BRIDLE_CONTRACT_ID = "C..."
+python scripts/smoke_testnet.py
+```
+
+| Variable | Required | Default |
+|---|---|---|
+| `BRIDLE_SMOKE` | yes, must be `1` | — |
+| `BRIDLE_CONTRACT_ID` | yes | — |
+| `SOROBAN_RPC_URL` | no | `https://soroban-testnet.stellar.org` |
+| `NETWORK_PASSPHRASE` | no | `Test SDF Network ; September 2015` |
+| `BRIDLE_SMOKE_AGENT` | no | the contract's first registered agent |
+| `BRIDLE_SMOKE_DESTINATION` | no | the first allowlisted destination |
+| `BRIDLE_SMOKE_TOKEN` | no | `native` (XLM), or a SEP-41 contract ID |
+| `BRIDLE_SMOKE_AMOUNT` | no | `10000000` (1 XLM), in stroops |
+
+Exit codes: `0` every read succeeded, `1` a read failed, `2` configuration
+is incomplete (no `BRIDLE_CONTRACT_ID`, or nothing to preview because the
+contract lists no agent or allowlist entry and you passed neither).
+
+`preview_spend` is the contract's own dry run of
+`check_and_record_spend`: same arguments, same `SpendOutcome`, but it
+requires no authorization, writes nothing and emits no event. It is
+advisory — state can change before a real spend lands. It arrived in
+Bridle Contract v0.2, so against an older instance the script still prints
+the policy, then reports that `preview_spend` is missing and exits 1.
+
+The script reads the same environment (and `.env`) as the backend, via
+`app.config.Settings`, so if `BRIDLE_CONTRACT_ID` is already set there you
+can run just `BRIDLE_SMOKE=1 python scripts/smoke_testnet.py`.
+
+## 3. Manual: your own deployment
 
 Use this to try the backend by hand, or to point the Frontend at it.
 

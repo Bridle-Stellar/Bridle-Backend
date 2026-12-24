@@ -4,11 +4,12 @@ testnet deployment (tests/fixtures/testnet_interface.py) decoded through
 the same path fetch_new_events uses.
 """
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from app.models import ContractEvent, PaymentStatus, RejectionReason, Transaction
+from app.models import ContractEvent, PaymentStatus, RejectionReason, SyncCursor, Transaction
+from app.services import sync_worker
 from app.services.soroban_client import CONTRACT_REJECT_REASONS, decode_raw_event
-from app.services.sync_worker import CONTRACT_REASON_TO_REJECTION, _ingest_event
+from app.services.sync_worker import CONTRACT_REASON_TO_REJECTION, SyncWorker, _ingest_event
 from tests.fixtures import testnet_interface as real
 
 
@@ -33,6 +34,7 @@ async def test_backfills_approved_spend(session_factory):
     assert tx.destination == real.MERCHANT
     assert tx.token == real.TOKEN
     assert tx.amount == 500_000_000
+    assert isinstance(tx.amount, int)
     assert tx.rejection_reason is None
     assert tx.contract_tx_hash == real.EVENT_SPEND_APPROVED[1]
     assert tx.source == "sync"
@@ -62,6 +64,39 @@ async def test_reingesting_same_spend_does_not_duplicate(session_factory):
     await _ingest(session_factory, real.EVENT_SPEND_APPROVED)
     txs, _ = await _ingest(session_factory, real.EVENT_SPEND_APPROVED)
     assert len(txs) == 1
+
+
+async def test_run_once_is_idempotent_for_overlapping_event_batch(monkeypatch, session_factory):
+    event = decode_raw_event(*real.EVENT_SPEND_APPROVED)
+
+    class FixtureClient:
+        async def fetch_new_events(self, start_ledger):
+            return [event]
+
+    async with session_factory() as db:
+        db.add(SyncCursor(id="default", last_ledger=real.EVENT_SPEND_APPROVED[0]))
+        await db.commit()
+
+    monkeypatch.setattr(sync_worker, "session_scope", session_factory)
+    worker = SyncWorker(FixtureClient(), settings=None)
+
+    assert await worker.run_once() == 1
+    async with session_factory() as db:
+        transaction_count = await db.scalar(select(func.count()).select_from(Transaction))
+        event_count = await db.scalar(select(func.count()).select_from(ContractEvent))
+        cursor = await db.get(SyncCursor, "default")
+        assert cursor is not None
+        assert cursor.last_ledger == real.EVENT_SPEND_APPROVED[0] + 1
+        assert transaction_count == 1
+        assert event_count == 1
+
+    assert await worker.run_once() == 1
+    async with session_factory() as db:
+        assert await db.scalar(select(func.count()).select_from(Transaction)) == transaction_count
+        assert await db.scalar(select(func.count()).select_from(ContractEvent)) == event_count
+        cursor = await db.get(SyncCursor, "default")
+        assert cursor is not None
+        assert cursor.last_ledger == real.EVENT_SPEND_APPROVED[0] + 1
 
 
 def test_every_contract_reject_reason_is_mapped():
