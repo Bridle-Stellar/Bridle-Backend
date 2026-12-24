@@ -19,7 +19,7 @@ from typing import Any, TypeVar
 
 import httpx
 
-from bridle_sdk.client import API_KEY_HEADER, BridleClient
+from bridle_sdk.client import API_KEY_HEADER, BridleClient, _response_json
 from bridle_sdk.exceptions import BridleRejected, BridleUpstreamError, BridleVerificationError
 from bridle_sdk.x402 import X402Error, X402PaymentFailed
 
@@ -99,17 +99,23 @@ class BridleTools:
 
     @property
     def payments_enabled(self) -> bool:
+        """Whether `pay` and `fetch_paid_url` can be used."""
         return self._client is not None
 
     # -- read-only ------------------------------------------------------------------
 
     async def get_policy(self, fresh: bool = False) -> dict:
+        """The on-chain spending policy and today's spend. `fresh` bypasses the
+        relay's short cache and reads the chain now."""
         return await self._relay_get("/policy", {"fresh": "true" if fresh else "false"})
 
     async def get_spend_summary(self) -> dict:
+        """Total spent, the cap and the remaining budget for the current daily period."""
         return await self._relay_get("/transactions/summary")
 
     async def list_transactions(self, status: str | None = None, limit: int = 20) -> dict:
+        """Recent payment attempts, newest first. `status` is "approved",
+        "rejected" or None for both; `limit` is 1 to 200."""
         if status not in (None, "approved", "rejected"):
             raise BridleToolError("status must be 'approved', 'rejected' or omitted.")
         if not 1 <= limit <= MAX_PAGE:
@@ -122,6 +128,9 @@ class BridleTools:
     # -- payments -------------------------------------------------------------------
 
     async def pay(self, destination: str, amount: int, token: str = "native", resource: str | None = None) -> dict:
+        """Pay `amount` (smallest units) of `token` to `destination` through
+        Bridle. Raises BridleToolError if the policy rejects it, or if
+        payments are not enabled."""
         client = self._payments()
         if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
             raise BridleToolError("amount must be a positive integer in the token's smallest unit.")
@@ -138,9 +147,10 @@ class BridleTools:
             "remaining_today": result.remaining_today,
         }
 
-    async def fetch_paid_url(
-        self, url: str, max_amount: int, *, max_response_bytes: int | None = None
-    ) -> dict:
+    async def fetch_paid_url(self, url: str, max_amount: int) -> dict:
+        """GET `url`, paying an x402 demand of up to `max_amount` (smallest
+        units) through Bridle. Text bodies are cut to 20,000 characters;
+        for other content only the size is returned."""
         client = self._payments()
         if not url.startswith(("https://", "http://")):
             raise BridleToolError("url must be an http(s) URL.")
@@ -199,12 +209,25 @@ class BridleTools:
     async def _relay_get(self, path: str, params: dict[str, Any] | None = None) -> dict:
         try:
             async with self._http() as http:
-                response = await http.get(path, params=params)
+                for attempt in range(2):
+                    try:
+                        response = await http.get(path, params=params)
+                    except httpx.TimeoutException:
+                        if attempt == 1:
+                            raise
+                        continue
+                    if response.status_code != 502 or attempt == 1:
+                        break
+        except httpx.TimeoutException as exc:
+            raise BridleToolError(f"Could not reach the Bridle relay: {type(exc).__name__}.") from exc
         except httpx.HTTPError as exc:
             raise BridleToolError(f"Could not reach the Bridle relay: {type(exc).__name__}.") from exc
         if response.status_code != 200:
             raise BridleToolError(f"Bridle relay answered {response.status_code} for {path}: {response.text[:300]}")
-        return response.json()
+        try:
+            return _response_json(response, path)
+        except BridleUpstreamError as exc:
+            raise BridleToolError(str(exc)) from exc
 
 
 def run_sync(coro: Coroutine[Any, Any, T]) -> T:
