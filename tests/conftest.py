@@ -209,11 +209,24 @@ class FakeSorobanClient:
 
     rpc_error: Exception | None = None
     rpc_passphrase: str = TEST_NETWORK_PASSPHRASE
+    contract_version: str = "0.2.0"
+    contract_interface: str = "bridle-policy-v1"
+    version_error: Exception | None = None
 
     async def rpc_network_passphrase(self) -> str:
         if self.rpc_error is not None:
             raise self.rpc_error
         return self.rpc_passphrase
+
+    async def get_contract_version(self) -> str:
+        if self.version_error is not None:
+            raise self.version_error
+        return self.contract_version
+
+    async def get_supported_interface(self) -> str:
+        if self.version_error is not None:
+            raise self.version_error
+        return self.contract_interface
 
     async def fetch_new_events(self, start_ledger: int, limit: int = 100):
         return []

@@ -47,6 +47,8 @@ DEFAULT_TIMEOUT_SECONDS = 10.0
 
 @dataclass
 class PaymentResult:
+    """An approved payment, as reported by the relay's /relay/submit."""
+
     status: str
     transaction_id: str
     destination: str
@@ -58,7 +60,22 @@ class PaymentResult:
     remaining_today: float | None = None
 
 
+@dataclass
+class PreviewSpendResult:
+    outcome: str
+    reason: str | None = None
+    spent_today: int | None = None
+    remaining_today: int | None = None
+
+
 class BridleClient:
+    """Pays through a Bridle relay on behalf of one agent.
+
+    Every payment is checked on-chain by the Bridle contract, and what the
+    relay returns is verified before it is signed. `pay()` and `fetch()`
+    have async variants, `pay_async()` and `fetch_async()`.
+    """
+
     def __init__(
         self,
         relay_url: str,
@@ -101,10 +118,12 @@ class BridleClient:
 
     @property
     def relay_url(self) -> str:
+        """The relay's base URL, without a trailing slash."""
         return self._base_url
 
     @property
     def api_key(self) -> str | None:
+        """The relay API key this client sends, or None if it has none."""
         return self._api_key
 
     def pay(self, destination: str, amount: str | int, token: str = "native", resource: str | None = None) -> PaymentResult:
@@ -125,7 +144,39 @@ class BridleClient:
             submit_body = self._sign(prepared, destination, amount, token, resource)
             return self._handle_submit(await http.post(f"{self._base_url}/relay/submit", json=submit_body))
 
+    def preview_spend(self, destination: str, amount: str | int, token: str = "native") -> PreviewSpendResult:
+        """Read-only simulation via POST /policy/preview. Does not sign or submit anything."""
+        with httpx.Client(timeout=self._timeout, headers=self._headers) as http:
+            return self._handle_preview(http.post(f"{self._base_url}/policy/preview", json=self._preview_body(destination, amount, token)))
+
+    async def preview_spend_async(self, destination: str, amount: str | int, token: str = "native") -> PreviewSpendResult:
+        """Async variant of preview_spend()."""
+        async with httpx.AsyncClient(timeout=self._timeout, headers=self._headers) as http:
+            return self._handle_preview(
+                await http.post(f"{self._base_url}/policy/preview", json=self._preview_body(destination, amount, token))
+            )
+
     # -- internals ------------------------------------------------------------------
+
+    def _preview_body(self, destination: str, amount: str | int, token: str) -> dict:
+        return {
+            "agent_public_key": self._agent.public_key,
+            "destination": destination,
+            "amount": str(amount),
+            "token": token,
+        }
+
+    def _handle_preview(self, response: httpx.Response) -> PreviewSpendResult:
+        _raise_for_access(response)
+        if response.status_code != 200:
+            raise BridleUpstreamError(response.status_code, response.text)
+        body = response.json()
+        return PreviewSpendResult(
+            outcome=body["outcome"],
+            reason=body.get("reason"),
+            spent_today=body.get("spent_today"),
+            remaining_today=body.get("remaining_today"),
+        )
 
     def _prepare_body(self, destination: str, amount: str | int, token: str, resource: str | None) -> dict:
         return {
@@ -216,7 +267,9 @@ class BridleClient:
             paid = api.request(
                 method, url, headers={**(headers or {}), x402.HEADER_PAYMENT_SIGNATURE: payment_header}, content=content, json=json
             )
-            return self._x402_result(paid, requirement, approval)
+            result = self._x402_result(paid, requirement, approval)
+            self._report_settlement(relay, result)
+            return result
 
     async def fetch_async(
         self,
@@ -247,7 +300,9 @@ class BridleClient:
             paid = await api.request(
                 method, url, headers={**(headers or {}), x402.HEADER_PAYMENT_SIGNATURE: payment_header}, content=content, json=json
             )
-            return self._x402_result(paid, requirement, approval)
+            result = self._x402_result(paid, requirement, approval)
+            await self._report_settlement_async(relay, result)
+            return result
 
     def _x402_network(self) -> str:
         if self._network_passphrase is None:
@@ -312,10 +367,38 @@ class BridleClient:
             transaction_id=transaction_id,
             contract_tx_hash=approval.get("contract_tx_hash"),
             settlement=settlement,
+            settlement_tx_hash=x402.settlement_tx_hash(settlement),
             spent_today=approval.get("spent_today"),
             remaining_today=approval.get("remaining_today"),
         )
         return FetchResult(response=paid, payment=payment)
+
+    @staticmethod
+    def _settlement_body(result: FetchResult) -> dict | None:
+        payment = result.payment
+        if payment is None or payment.settlement_tx_hash is None:
+            return None
+        return {"transaction_id": payment.transaction_id, "settlement_tx_hash": payment.settlement_tx_hash}
+
+    def _report_settlement(self, relay: httpx.Client, result: FetchResult) -> None:
+        """Best-effort report of the settlement hash back to the relay; the
+        payment already happened, so a reporting failure must not hide it."""
+        body = self._settlement_body(result)
+        if body is None:
+            return
+        try:
+            relay.post(f"{self._base_url}/relay/x402/settlement", json=body)
+        except httpx.HTTPError:
+            pass
+
+    async def _report_settlement_async(self, relay: httpx.AsyncClient, result: FetchResult) -> None:
+        body = self._settlement_body(result)
+        if body is None:
+            return
+        try:
+            await relay.post(f"{self._base_url}/relay/x402/settlement", json=body)
+        except httpx.HTTPError:
+            pass
 
     @staticmethod
     def _handle_prepare(response: httpx.Response) -> dict:

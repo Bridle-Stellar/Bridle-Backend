@@ -31,7 +31,7 @@ flowchart LR
 
 - **FastAPI routers (`app/routers/`):**
   - `relay.py` — two-step guarded payment relay (`/relay/prepare`, `/relay/submit`).
-  - `x402.py` — x402 gate-and-record endpoints (`/relay/x402/prepare`, `/relay/x402/authorize`).
+  - `x402.py` — x402 gate-and-record endpoints (`/relay/x402/prepare`, `/relay/x402/authorize`) and settlement-hash reporting (`/relay/x402/settlement`).
   - `policy.py` — read-only `GET /policy` and unsigned owner transaction builders (`POST /policy/*`).
   - `transactions.py` — paginated history, daily spend summary, and aggregate stats.
   - `health.py` / `metrics.py` — liveness, readiness, and Prometheus metrics.

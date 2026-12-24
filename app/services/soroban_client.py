@@ -30,6 +30,7 @@ rationale carried over from the contract's README.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -44,11 +45,14 @@ from stellar_sdk.soroban_server_async import SorobanServerAsync
 from app.config import Settings
 from app.metrics import TimedRpc
 
+logger = logging.getLogger("bridle.soroban_client")
+
 # --- Confirmed contract function names -------------------------------------------
 CONTRACT_FN_INITIALIZE = "initialize"
 CONTRACT_FN_CHECK_AND_RECORD_SPEND = "check_and_record_spend"
 CONTRACT_FN_GET_POLICY = "get_policy"
 CONTRACT_FN_GET_SPEND_STATUS = "get_spend_status"
+CONTRACT_FN_PREVIEW_SPEND = "preview_spend"
 CONTRACT_FN_UPDATE_DAILY_CAP = "update_daily_cap"
 CONTRACT_FN_UPDATE_PER_CALL_MAX = "update_per_call_max"
 CONTRACT_FN_ADD_ALLOWLIST_ENTRY = "add_allowlist_entry"
@@ -58,9 +62,8 @@ CONTRACT_FN_REMOVE_AGENT = "remove_agent"
 CONTRACT_FN_SET_KILL_SWITCH = "set_kill_switch"
 CONTRACT_FN_TRANSFER_OWNERSHIP = "transfer_ownership"
 CONTRACT_FN_ACCEPT_OWNERSHIP = "accept_ownership"
-CONTRACT_FN_PREVIEW_SPEND = "preview_spend"
-CONTRACT_FN_CANCEL_OWNERSHIP_TRANSFER = "cancel_ownership_transfer"
-CONTRACT_FN_EXTEND_TTL = "extend_ttl"
+CONTRACT_FN_VERSION = "version"
+CONTRACT_FN_SUPPORTED_INTERFACE = "supported_interface"
 
 TOKEN_FN_TRANSFER = "transfer"  # standard SEP-41 interface, not Bridle-specific
 
@@ -75,10 +78,27 @@ EVENT_ALLOWLIST_ENTRY_REMOVED = "allowlist_entry_removed"
 EVENT_AGENT_ADDED = "agent_added"
 EVENT_AGENT_REMOVED = "agent_removed"
 EVENT_OWNERSHIP_TRANSFER_PROPOSED = "ownership_transfer_proposed"
+EVENT_OWNERSHIP_TRANSFER_CANCELLED = "ownership_transfer_cancelled"
 EVENT_OWNERSHIP_TRANSFERRED = "ownership_transferred"
 EVENT_PREVIEW_SPEND = "preview_spend"
 EVENT_CANCEL_OWNERSHIP_TRANSFER = "cancel_ownership_transfer"
 EVENT_EXTEND_TTL = "extend_ttl"
+
+KNOWN_CONTRACT_EVENTS: frozenset[str] = frozenset(
+    {
+        EVENT_SPEND_APPROVED,
+        EVENT_SPEND_REJECTED,
+        EVENT_DAILY_CAP_UPDATED,
+        EVENT_PER_CALL_MAX_UPDATED,
+        EVENT_KILL_SWITCH_TOGGLED,
+        EVENT_ALLOWLIST_ENTRY_ADDED,
+        EVENT_ALLOWLIST_ENTRY_REMOVED,
+        EVENT_AGENT_ADDED,
+        EVENT_AGENT_REMOVED,
+        EVENT_OWNERSHIP_TRANSFER_PROPOSED,
+        EVENT_OWNERSHIP_TRANSFERRED,
+    }
+)
 
 # --- Contract RejectReason variants (docs/INTERFACE.md, "RejectReason") ----------
 CONTRACT_REJECT_REASONS = (
@@ -249,6 +269,16 @@ class SorobanContractClient:
         snapshot, status = await asyncio.gather(self.get_policy_snapshot(), self.get_spend_status())
         return PolicyView(snapshot=snapshot, status=status, fetched_at=datetime.now(timezone.utc))
 
+    async def get_contract_version(self) -> str:
+        """Reads `version()` from the deployed contract (Bridle Contract v0.2+)."""
+        result = await self._simulate_read(CONTRACT_FN_VERSION, [])
+        return _parse_contract_string(result, CONTRACT_FN_VERSION)
+
+    async def get_supported_interface(self) -> str:
+        """Reads `supported_interface()` from the deployed contract (Bridle Contract v0.2+)."""
+        result = await self._simulate_read(CONTRACT_FN_SUPPORTED_INTERFACE, [])
+        return _parse_contract_interface(result)
+
     async def rpc_network_passphrase(self) -> str:
         """The passphrase of the network the RPC endpoint serves (getNetwork)."""
         return (await self._server.get_network()).passphrase
@@ -263,7 +293,12 @@ class SorobanContractClient:
             filters=[EventFilter(type=EventFilterType.CONTRACT, contractIds=[self._contract_id])],
             limit=limit,
         )
-        return [decode_raw_event(e.ledger, e.transaction_hash, e.topic, e.value) for e in response.events]
+        events: list[RawContractEvent] = []
+        for e in response.events:
+            decoded = decode_raw_event(e.ledger, e.transaction_hash, e.topic, e.value)
+            if decoded is not None:
+                events.append(decoded)
+        return events
 
     # -- Agent-authorized spend flow -----------------------------------------------
     # See app/routers/relay.py for the two-step exchange these support: the
@@ -534,11 +569,19 @@ def _find_unsigned_entry_for(entries: list[str], authorizer: str) -> str | None:
     return None
 
 
-def decode_raw_event(ledger: int, tx_hash: str, topic_xdr_list: list, value_xdr) -> RawContractEvent:
-    """One getEvents entry (base64 topic/value XDR) -> RawContractEvent."""
+def decode_raw_event(ledger: int, tx_hash: str, topic_xdr_list: list, value_xdr) -> RawContractEvent | None:
+    """One getEvents entry (base64 topic/value XDR) -> RawContractEvent.
+
+    Unknown event types (e.g. from a newer contract version) are logged and
+    skipped (returns None) rather than raising. Known events with extra
+    topics or extra data fields are decoded normally."""
+    event_type = _decode_topic0(topic_xdr_list)
+    if event_type not in KNOWN_CONTRACT_EVENTS:
+        logger.warning("Skipping unknown contract event %r at ledger %d (tx %s)", event_type, ledger, tx_hash)
+        return None
     return RawContractEvent(
         ledger=ledger,
-        event_type=_decode_topic0(topic_xdr_list),
+        event_type=event_type,
         topic=_decode_topic(topic_xdr_list),
         data=_decode_event_value(value_xdr),
         tx_hash=tx_hash,
@@ -692,69 +735,21 @@ def parse_reject_reason(native) -> str:
     raise SorobanCallError(f"Unrecognized RejectReason encoding: {native!r}")
 
 
-# --- v0.2.0 parsers --------------------------------------------------------- #
-
-def _parse_preview_spend(value: stellar_xdr.SCVal) -> dict:
-    """Parse the result of `preview_spend`.
-
-    The contract returns a map with fields like:
-    - approved: bool
-    - spent_today: int
-    - remaining_today: int
-    - reason: string (optional, only when rejected)
-    """
-    native = _json_native(scval.to_native(value))
-    if not isinstance(native, dict):
-        raise SorobanCallError(f"Expected preview_spend to decode to a map, got {native!r}")
-
-    result: dict = {}
-    if "approved" in native:
-        result["approved"] = bool(native["approved"])
-    if "spent_today" in native:
-        result["spent_today"] = int(native["spent_today"])
-    if "remaining_today" in native:
-        result["remaining_today"] = int(native["remaining_today"])
-    if "reason" in native:
-        result["reason"] = str(native["reason"])
-    return result
+def _parse_contract_string(value: stellar_xdr.SCVal, fn_name: str) -> str:
+    native = scval.to_native(value)
+    if isinstance(native, bytes):
+        return native.decode("utf-8")
+    if isinstance(native, str):
+        return native
+    raise SorobanCallError(f"Expected {fn_name}() to return a string or symbol, got {native!r}")
 
 
-def _parse_cancel_ownership_transfer(value: stellar_xdr.SCVal) -> dict:
-    """Parse the result of `cancel_ownership_transfer`.
-
-    The contract returns a map with fields like:
-    - success: bool
-    - message: string (optional)
-    """
-    native = _json_native(scval.to_native(value))
-    if not isinstance(native, dict):
-        raise SorobanCallError(f"Expected cancel_ownership_transfer to decode to a map, got {native!r}")
-
-    result: dict = {}
-    if "success" in native:
-        result["success"] = bool(native["success"])
-    if "message" in native:
-        result["message"] = str(native["message"])
-    return result
-
-
-def _parse_extend_ttl(value: stellar_xdr.SCVal) -> dict:
-    """Parse the result of `extend_ttl`.
-
-    The contract returns a map with fields like:
-    - extended: bool
-    - new_valid_until_ledger: int
-    - message: string (optional)
-    """
-    native = _json_native(scval.to_native(value))
-    if not isinstance(native, dict):
-        raise SorobanCallError(f"Expected extend_ttl to decode to a map, got {native!r}")
-
-    result: dict = {}
-    if "extended" in native:
-        result["extended"] = bool(native["extended"])
-    if "new_valid_until_ledger" in native:
-        result["new_valid_until_ledger"] = int(native["new_valid_until_ledger"])
-    if "message" in native:
-        result["message"] = str(native["message"])
-    return result
+def _parse_contract_interface(value: stellar_xdr.SCVal) -> str:
+    native = scval.to_native(value)
+    if isinstance(native, bytes):
+        return native.decode("utf-8")
+    if isinstance(native, str):
+        return native
+    if isinstance(native, int) and not isinstance(native, bool):
+        return str(native)
+    raise SorobanCallError(f"Expected {CONTRACT_FN_SUPPORTED_INTERFACE}() to return a string, symbol, or int, got {native!r}")
