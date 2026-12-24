@@ -15,6 +15,9 @@ pip install --require-hashes -r requirements-dev.lock  # app + test/lint tools, 
 pip install --no-deps -e sdk/                         # the client SDK, used by the tests
 ```
 
+The repository `Makefile` wraps these commands: `make install`, then
+`make lint`, `make type-check`, `make test` and `make run`.
+
 You don't need a Stellar account, a deployed contract, or a `.env` to run
 the tests. To run the backend against testnet, see the README's "Setup"
 and [docs/INTEGRATION_TESTING.md](docs/INTEGRATION_TESTING.md).
