@@ -31,8 +31,11 @@ mcp = ["mcp>=2.3,<3"]
 langchain = ["langchain-core>=1.8,<2"]
 crewai = ["crewai>=1.15,<2"]
 autogen = ["autogen-core>=0.4,<1"]
+# Builds the API reference; see "API reference" in README.md.
+docs = ["pdoc>=16,<17"]
 
 [project.scripts]
+bridle = "bridle_sdk.cli:run"
 bridle-mcp = "bridle_sdk.mcp_server:main"
 
 [tool.setuptools.packages.find]
