@@ -154,3 +154,79 @@ async def test_every_attempt_is_logged_regardless_of_outcome(client, fake_client
 async def test_non_integer_amount_is_a_400(client):
     response = await _prepare(client, amount="not-a-number")
     assert response.status_code == 400
+
+
+# -- failure paths: simulation errors and RPC timeouts write no row -------------------
+
+
+async def _rows(session_factory) -> list[Transaction]:
+    from sqlalchemy import select
+
+    async with session_factory() as session:
+        return list((await session.execute(select(Transaction))).scalars())
+
+
+async def test_prepare_simulation_failure_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    fake_client.prepare_error = SorobanCallError("check_and_record_spend simulation failed: HostError")
+
+    response = await _prepare(client)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_simulation_failed"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+
+
+async def test_prepare_rpc_timeout_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    fake_client.prepare_delay = 0.5
+    app.dependency_overrides[get_app_settings] = lambda: make_settings(request_timeout_seconds=0.05)
+
+    response = await _prepare(client)
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_rpc_timeout"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+
+
+async def test_submit_simulation_failure_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    prepared = (await _prepare(client)).json()
+    fake_client.submit_error = SorobanCallError("check_and_record_spend simulation failed: HostError")
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_simulation_failed"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+
+
+async def test_submit_rpc_timeout_returns_distinct_code_and_writes_no_row(client, fake_client, session_factory):
+    prepared = (await _prepare(client)).json()
+    fake_client.submit_delay = 0.5
+    app.dependency_overrides[get_app_settings] = lambda: make_settings(request_timeout_seconds=0.05)
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert detail["error"] == "relay_rpc_timeout"
+    assert "retry" in detail["message"].lower()
+    assert await _rows(session_factory) == []
+    assert fake_client.transfer_calls == []
+
+
+async def test_simulation_failure_and_timeout_use_distinct_error_codes(client, fake_client):
+    prepared = (await _prepare(client)).json()
+    fake_client.submit_error = SorobanCallError("check_and_record_spend simulation failed: HostError")
+    simulation = await _submit(client, prepared)
+
+    fake_client.submit_error = None
+    fake_client.submit_delay = 0.5
+    app.dependency_overrides[get_app_settings] = lambda: make_settings(request_timeout_seconds=0.05)
+    timeout = await _submit(client, prepared)
+
+    assert simulation.json()["detail"]["error"] != timeout.json()["detail"]["error"]
