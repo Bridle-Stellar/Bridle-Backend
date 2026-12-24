@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import insert
+from stellar_sdk import Keypair
 
 from app.models import AgentLabel, PaymentStatus, RejectionReason, Transaction
 from tests.conftest import default_policy
@@ -17,6 +18,8 @@ pytestmark = pytest.mark.asyncio
 
 DEST_A = "GAAAA0000000000000000000000000000000000000000000000000"
 DEST_B = "GBBBB0000000000000000000000000000000000000000000000000"
+AGENT_A = Keypair.random().public_key
+AGENT_B = Keypair.random().public_key
 
 
 async def _seed(session_factory, rows: list[dict]) -> None:
@@ -26,9 +29,10 @@ async def _seed(session_factory, rows: list[dict]) -> None:
         await session.commit()
 
 
-def _row(destination, amount, status, created_at, reason=None) -> dict:
+def _row(destination, amount, status, created_at, reason=None, agent=None) -> dict:
     return dict(
-        id=f"{destination}-{created_at.isoformat()}-{amount}",
+        id=f"{destination}-{agent}-{created_at.isoformat()}-{amount}",
+        agent=agent,
         destination=destination,
         token="native",
         amount=int(amount),
