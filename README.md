@@ -207,6 +207,9 @@ Notable ones:
 | Variable | Purpose |
 |---|---|
 | `BRIDLE_CONTRACT_ID` | The Bridle Contract instance this backend guards (one per deployment, v1) |
+| `EXPECTED_CONTRACT_VERSION` | Expected `version()` reported by the contract (default `0.2.0`; empty skips version check) |
+| `EXPECTED_CONTRACT_INTERFACE` | Optional expected `supported_interface()` reported by the contract (empty skips interface check) |
+| `CONTRACT_VERSION_MISMATCH_ACTION` | `warn` (default) logs a warning on mismatch; `fail` fails startup and marks `/ready` as 503 |
 | `RELAYER_SECRET_KEY` | This backend's fee-paying signing key — see "Auth model" |
 | `SOROBAN_RPC_URL` / `NETWORK_PASSPHRASE` | Must point at the same network |
 | `DATABASE_URL` | SQLite by default; any SQLAlchemy async URL works |
@@ -309,15 +312,25 @@ check passes, 503 otherwise, same body either way:
 {"status": "ready", "checks": {
   "database": {"ok": true},
   "rpc": {"ok": true, "network_passphrase": "Test SDF Network ; September 2015"},
-  "contract": {"ok": true, "contract_id": "C...", "version_check": "unavailable"}}}
+  "contract": {"ok": true, "contract_id": "C...", "version": "0.2.0", "supported_interface": "bridle-policy-v1", "version_check": "ok"}}}
 ```
 
 - `database`: `SELECT 1` succeeds.
 - `rpc`: the RPC answers `getNetwork` *and* serves the network
   `NETWORK_PASSPHRASE` names. A mismatch fails the check.
-- `contract`: `BRIDLE_CONTRACT_ID` is set and is a valid contract address.
-  Checking the deployed contract's `version()` needs Bridle Contract v0.2;
-  until this backend targets it, `version_check` is `"unavailable"`.
+- `contract`: `BRIDLE_CONTRACT_ID` is set and is a valid contract address,
+  and the deployed contract's `version()` and `supported_interface()` are
+  queried (also checked at startup). `version_check` is `"ok"`, `"mismatch"`,
+  or `"unavailable"` (for v0.1 contracts without those methods). On mismatch,
+  a warning is logged; set `CONTRACT_VERSION_MISMATCH_ACTION=fail` to fail
+  startup and return 503 from `/ready`.
+
+### Compatibility
+
+| Bridle Backend | Bridle Contract | `version()` / `supported_interface()` | Status |
+|---|---|---|---|
+| `0.2.x` | `0.2.0` | Detected at startup and exposed in `/ready` | Supported (default `EXPECTED_CONTRACT_VERSION=0.2.0`) |
+| `0.2.x` | `0.1.0` | Not present on-chain (`version_check: "unavailable"`) | Supported with warning (`CONTRACT_VERSION_MISMATCH_ACTION=warn`) |
 
 A failed check's `error` holds a short reason (only the exception type for
 unexpected errors; details go to the log). Each check has a

@@ -61,6 +61,8 @@ CONTRACT_FN_REMOVE_AGENT = "remove_agent"
 CONTRACT_FN_SET_KILL_SWITCH = "set_kill_switch"
 CONTRACT_FN_TRANSFER_OWNERSHIP = "transfer_ownership"
 CONTRACT_FN_ACCEPT_OWNERSHIP = "accept_ownership"
+CONTRACT_FN_VERSION = "version"
+CONTRACT_FN_SUPPORTED_INTERFACE = "supported_interface"
 
 TOKEN_FN_TRANSFER = "transfer"  # standard SEP-41 interface, not Bridle-specific
 
@@ -262,6 +264,16 @@ class SorobanContractClient:
         failing fails the whole read; there is no partial result."""
         snapshot, status = await asyncio.gather(self.get_policy_snapshot(), self.get_spend_status())
         return PolicyView(snapshot=snapshot, status=status, fetched_at=datetime.now(timezone.utc))
+
+    async def get_contract_version(self) -> str:
+        """Reads `version()` from the deployed contract (Bridle Contract v0.2+)."""
+        result = await self._simulate_read(CONTRACT_FN_VERSION, [])
+        return _parse_contract_string(result, CONTRACT_FN_VERSION)
+
+    async def get_supported_interface(self) -> str:
+        """Reads `supported_interface()` from the deployed contract (Bridle Contract v0.2+)."""
+        result = await self._simulate_read(CONTRACT_FN_SUPPORTED_INTERFACE, [])
+        return _parse_contract_interface(result)
 
     async def rpc_network_passphrase(self) -> str:
         """The passphrase of the network the RPC endpoint serves (getNetwork)."""
@@ -677,3 +689,23 @@ def parse_reject_reason(native) -> str:
     if isinstance(native, list) and len(native) == 1 and native[0] in CONTRACT_REJECT_REASONS:
         return native[0]
     raise SorobanCallError(f"Unrecognized RejectReason encoding: {native!r}")
+
+
+def _parse_contract_string(value: stellar_xdr.SCVal, fn_name: str) -> str:
+    native = scval.to_native(value)
+    if isinstance(native, bytes):
+        return native.decode("utf-8")
+    if isinstance(native, str):
+        return native
+    raise SorobanCallError(f"Expected {fn_name}() to return a string or symbol, got {native!r}")
+
+
+def _parse_contract_interface(value: stellar_xdr.SCVal) -> str:
+    native = scval.to_native(value)
+    if isinstance(native, bytes):
+        return native.decode("utf-8")
+    if isinstance(native, str):
+        return native
+    if isinstance(native, int) and not isinstance(native, bool):
+        return str(native)
+    raise SorobanCallError(f"Expected {CONTRACT_FN_SUPPORTED_INTERFACE}() to return a string, symbol, or int, got {native!r}")

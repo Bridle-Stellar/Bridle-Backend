@@ -37,7 +37,7 @@ curl -s http://localhost:8000/ready
   "checks": {
     "database": { "ok": true },
     "rpc": { "ok": true, "network_passphrase": "Test SDF Network ; September 2015" },
-    "contract": { "ok": true, "contract_id": "C...", "version_check": "unavailable" }
+    "contract": { "ok": true, "contract_id": "C...", "version": "0.2.0", "supported_interface": "bridle-policy-v1", "version_check": "ok" }
   }
 }
 ```
