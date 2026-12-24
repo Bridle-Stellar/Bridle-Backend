@@ -1,5 +1,5 @@
 """
-API key authentication, scopes, and rate limiting.
+API key authentication, rate limiting and response security headers.
 
 Authentication: protected routes (/relay/*, /transactions/*) require an
 `X-API-Key` header. The service holds only SHA-256 digests of valid keys
@@ -42,10 +42,10 @@ import math
 import secrets
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import APIKeyHeader
 
 from app.config import Settings
@@ -96,8 +96,10 @@ def key_id(digest: str) -> str:
 
 
 def match_api_key(presented: str, digests: list[str]) -> str | None:
-    """Digest of the matching configured key, or None. Checks every digest
-    so the time taken does not depend on which one matched."""
+    """Digest of the matching configured key, or None. Uses hmac.compare_digest for
+    constant-time comparison to prevent timing attacks. Checks every digest in the
+    list so the comparison time does not depend on which one matched or whether
+    any matched."""
     presented_digest = hash_api_key(presented)
     found: str | None = None
     for digest in digests:
@@ -230,31 +232,19 @@ async def require_api_key(
     return kid
 
 
-def require_scope(required: KeyScope) -> Callable:
-    """Return a FastAPI dependency that enforces *required* scope.
+# -- response headers ---------------------------------------------------------------
 
-    Use as a route or router dependency after ``require_api_key``:
+# The API docs hold no caller data. Everything else, including routes added
+# later, is no-store unless the route sets its own Cache-Control.
+_CACHEABLE_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 
-        router = APIRouter(dependencies=[Depends(require_api_key), Depends(require_scope(KeyScope.RELAY))])
-    """
 
-    async def _check(request: Request, _kid: str | None = Depends(require_api_key)) -> None:
-        scope: KeyScope = getattr(request.state, "key_scope", DEFAULT_SCOPE)
-        if not scope.satisfies(required):
-            logger.warning(
-                "Scope denied: key has %s, route requires %s",
-                scope.value,
-                required.value,
-            )
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "error": "forbidden",
-                    "message": f"This route requires the '{required.value}' scope. The presented key has scope '{scope.value}'.",
-                },
-            )
-
-    return _check
+async def security_headers_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.url.path not in _CACHEABLE_PATHS:
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 def log_startup_security_warnings(settings: Settings) -> None:

@@ -1,0 +1,26 @@
+# Lychee markdown link checker configuration.
+# See https://lychee.cli.rs/usage/config/
+
+# Skip private/loopback IP addresses (e.g. 127.0.0.1) used in local dev examples.
+exclude_all_private = true
+
+# Retry transient network errors and tolerate rate limiting in CI.
+max_retries = 3
+timeout = 20
+accept = [200, 204, 206, 429]
+
+# Justified URL exclusions:
+exclude = [
+  # Local development server URLs used in curl/SDK examples (not reachable in CI).
+  '^https?://localhost(:\d+)?(/.*)?$',
+  '^https?://127\.0\.0\.1(:\d+)?(/.*)?$',
+
+  # Placeholder hostnames used in documentation examples.
+  '^https?://api\.example\.com(/.*)?$',
+  '^https?://your-bridle-instance(/.*)?$',
+
+  # Stellar RPC and Friendbot endpoints require specific POST/query payloads
+  # and return 4xx on plain GET requests from link checkers.
+  '^https://soroban-testnet\.stellar\.org/?$',
+  '^https://friendbot\.stellar\.org/?$',
+]

@@ -1,0 +1,74 @@
+name: release-sbom
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  sbom:
+    name: generate release SBOMs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CycloneDX tooling
+        run: python -m pip install --upgrade pip cyclonedx-bom
+
+      - name: Build Docker image
+        run: docker build --tag bridle-backend:${{ github.event.release.tag_name }} .
+
+      - name: Generate Docker image SBOM
+        run: |
+          mkdir -p dist/sbom
+          cyclonedx-py requirements \
+            requirements.lock \
+            --of JSON \
+            -o dist/sbom/bridle-backend-${{ github.event.release.tag_name }}.cdx.json \
+            --sv 1.6
+
+      - name: Generate SDK SBOM
+        run: |
+          python -m venv /tmp/bridle-sdk-sbom
+          /tmp/bridle-sdk-sbom/bin/python -m pip install --upgrade pip
+          /tmp/bridle-sdk-sbom/bin/python -m pip install ./sdk
+          cyclonedx-py environment \
+            /tmp/bridle-sdk-sbom/bin/python \
+            --of JSON \
+            -o dist/sbom/bridle-sdk-${{ github.event.release.tag_name }}.cdx.json \
+            --sv 1.6
+
+      - name: Validate SBOM documents
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          files = sorted(Path("dist/sbom").glob("*.cdx.json"))
+          if len(files) != 2:
+              raise SystemExit(f"expected 2 SBOM files, found {len(files)}")
+
+          for path in files:
+              with path.open("rb") as stream:
+                  document = json.load(stream)
+              if document.get("bomFormat") != "CycloneDX":
+                  raise SystemExit(f"{path}: not a CycloneDX document")
+              if not isinstance(document.get("components"), list):
+                  raise SystemExit(f"{path}: missing components")
+          PY
+
+      - name: Attach SBOMs to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload \
+            "${{ github.event.release.tag_name }}" \
+            dist/sbom/*.cdx.json \
+            --clobber
