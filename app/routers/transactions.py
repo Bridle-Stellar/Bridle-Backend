@@ -29,6 +29,8 @@ from app.database import get_db
 from app.deps import get_policy_cache
 from app.models import AgentLabel, PaymentStatus, Transaction
 from app.schemas import (
+    AgentSpend,
+    AgentSummaryResponse,
     DestinationSpend,
     SpendSummary,
     StatsBucket,
@@ -128,6 +130,35 @@ async def spend_summary(
         cap=str(policy.daily_cap),
         remaining=str(remaining),
     )
+
+
+@router.get(
+    "/summary/by-agent",
+    response_model=AgentSummaryResponse,
+    summary="Per-agent spend summary",
+    description="Total spent and payment count per agent over a date range, only counting approved transactions.",
+)
+async def summary_by_agent(
+    db: AsyncSession = Depends(get_db),
+    start_date: datetime | None = Query(default=None, description="Inclusive lower bound on created_at (ISO 8601)."),
+    end_date: datetime | None = Query(default=None, description="Exclusive upper bound on created_at (ISO 8601)."),
+) -> AgentSummaryResponse:
+    filters = _build_filters(PaymentStatus.APPROVED, None, start_date, end_date)
+
+    stmt = (
+        select(
+            Transaction.agent,
+            func.sum(Transaction.amount).label("total"),
+            func.count().label("payment_count"),
+        )
+        .where(*filters)
+        .group_by(Transaction.agent)
+        .order_by(func.sum(Transaction.amount).desc())
+    )
+    rows = (await db.execute(stmt)).all()
+    by_agent = [AgentSpend(agent=row.agent, total_spent=float(row.total), payment_count=row.payment_count) for row in rows]
+
+    return AgentSummaryResponse(by_agent=by_agent)
 
 
 @router.get(

@@ -423,6 +423,12 @@ class StatsBucket(BaseModel):
     approved_amount: float = Field(description="Total approved amount in smallest units.", examples=[4000000.0])
 
 
+class AgentSpend(BaseModel):
+    agent: str | None = Field(description="Agent Stellar address, or null for spends without an agent (e.g., from sync worker).")
+    total_spent: float
+    payment_count: int
+
+
 class StatsResponse(BaseModel):
     """Aggregate transaction statistics for the dashboard."""
 

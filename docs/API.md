@@ -278,6 +278,22 @@ Current UTC day spend summary from live on-chain policy. Auth: **API Key**.
 curl -s -H "X-API-Key: $API_KEY" http://localhost:8000/transactions/summary
 ```
 
+### `GET /transactions/summary/by-agent`
+Per-agent spend summary: total spent and payment count per agent over a date range (only approved transactions). Query params: `start_date`, `end_date` (ISO 8601, optional). Results ordered by total spend descending. Auth: **API Key**.
+
+```bash
+curl -s -H "X-API-Key: $API_KEY" "http://localhost:8000/transactions/summary/by-agent"
+```
+```json
+{
+  "by_agent": [
+    { "agent": "G...", "total_spent": 100000.0, "payment_count": 5 },
+    { "agent": "G...", "total_spent": 50000.0, "payment_count": 2 },
+    { "agent": null, "total_spent": 1000.0, "payment_count": 1 }
+  ]
+}
+```
+
 ### `GET /transactions/stats`
 Aggregate spend by destination and approval/rejection counts bucketed by `hour` or `day` (`bucket` query param). Auth: **API Key**.
 
