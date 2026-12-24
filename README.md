@@ -12,6 +12,8 @@ Contract"), and only forwards approved payments. It also ships a minimal
 client SDK (`sdk/`): an agent calls `BridleClient.pay()` (or `fetch()`
 for x402 APIs) instead of paying directly.
 
+See the [documentation index](docs/README.md) for architecture notes, ADRs, guides, and translations.
+
 **This backend contains no policy logic of its own.** The Soroban
 contract is the sole source of truth; its `check_and_record_spend` call is
 the final authority on every request. The local pre-check
@@ -652,7 +654,7 @@ sdk/
   tests/             SDK tests; run with only the SDK installed
 tests/               Backend tests; tests/integration/ runs against testnet
 examples/            x402_demo/, agent_frameworks/ (testnet only)
-docs/                X402_DESIGN.md, DEPLOYMENT.md, INTEGRATION_TESTING.md
+docs/                Documentation index (docs/README.md), ADRs, guides, and translations
 ```
 
 ## Non-goals (v1)
