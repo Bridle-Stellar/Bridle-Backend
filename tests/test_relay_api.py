@@ -10,18 +10,8 @@ submission itself is faked.
 import pytest
 from stellar_sdk import Asset, Keypair
 
-from app.deps import get_app_settings
-from app.main import app
-from app.models import Transaction
-from app.services.soroban_client import SorobanCallError
-from tests.conftest import (
-    ALLOWLISTED_DESTINATION,
-    OTHER_DESTINATION,
-    TEST_NETWORK_PASSPHRASE,
-    default_policy,
-    make_settings,
-    sign_entry,
-)
+from tests.conftest import ALLOWLISTED_DESTINATION, OTHER_DESTINATION, TEST_NETWORK_PASSPHRASE, default_policy, sign_entry
+from tests.fixtures import testnet_interface as real
 
 DEST = ALLOWLISTED_DESTINATION
 OTHER = OTHER_DESTINATION
@@ -66,6 +56,9 @@ async def test_approved_payment_end_to_end(client, fake_client):
     assert body["spent_today"] == 1_000_000
     assert len(fake_client.spend_calls) == 1
     assert len(fake_client.transfer_calls) == 1
+
+    # amount echoed back as the decimal string the client sent (exact).
+    assert body["amount"] == "1000000"
 
 
 async def test_prepare_rejects_by_local_precheck_before_touching_chain(client, fake_client):
@@ -116,6 +109,38 @@ async def test_submit_rejects_when_chain_denies_authorization(client, fake_clien
 
     log = await client.get("/transactions")
     assert log.json()["items"][0]["rejection_reason"] == "chain_authorization_denied"
+
+
+async def test_contract_rejects_spend_with_testnet_meta(client, fake_client):
+    """A Rejected(ExceedsPerCallMax) check_and_record_spend result from real
+    testnet metadata is logged as rejected, keeps the contract reason, never
+    submits the transfer, and never adds the amount to spend totals."""
+    fake_client.spend_result_meta_xdr = real.META_SPEND_REJECTED
+    prepared = (await _prepare(client)).json()
+
+    response = await _submit(client, prepared)
+
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert detail["status"] == "rejected"
+    assert detail["rejection"]["reason"] == "chain_authorization_denied"
+    assert "ExceedsPerCallMax" in detail["rejection"]["message"]
+    assert fake_client.transfer_calls == []
+
+    log = await client.get("/transactions")
+    (tx,) = log.json()["items"]
+    assert tx["status"] == "rejected"
+    assert tx["rejection_reason"] == "chain_authorization_denied"
+    assert "ExceedsPerCallMax" in tx["detail"]
+
+    stats = (await client.get("/transactions/stats")).json()
+    assert stats["by_destination"] == []
+    assert stats["over_time"][0]["rejected_count"] == 1
+    assert stats["over_time"][0]["approved_amount"] == 0
+
+    summary = (await client.get("/transactions/summary")).json()
+    assert summary["total_spent"] == 0
+    assert summary["remaining"] == 10_000_000
 
 
 async def test_every_attempt_is_logged_regardless_of_outcome(client, fake_client):

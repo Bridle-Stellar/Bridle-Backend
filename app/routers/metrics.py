@@ -2,6 +2,7 @@
 measured. Requires an API key (X-API-Key or Authorization: Bearer), since
 spend counts are operational data the public has no need for."""
 
+
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException

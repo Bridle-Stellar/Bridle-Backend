@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8.2", "pytest-asyncio>=0.23"]
+test = ["hypothesis>=6.100,<7", "pytest>=8.2", "pytest-asyncio>=0.23"]
 # The MCP server (bridle-mcp). Built against the MCP Python SDK 2.x API (MCPServer).
 mcp = ["mcp>=2.3,<3"]
 # Agent framework tools (bridle_sdk.integrations). langchain-core needs
@@ -30,8 +30,11 @@ mcp = ["mcp>=2.3,<3"]
 # crewai 1.15 pins mcp<2, so [crewai] and [mcp] cannot share an environment.
 langchain = ["langchain-core>=1.8,<2"]
 crewai = ["crewai>=1.15,<2"]
+# Builds the API reference; see "API reference" in README.md.
+docs = ["pdoc>=16,<17"]
 
 [project.scripts]
+bridle = "bridle_sdk.cli:run"
 bridle-mcp = "bridle_sdk.mcp_server:main"
 
 [tool.setuptools.packages.find]
