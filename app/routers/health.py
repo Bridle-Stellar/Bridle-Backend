@@ -11,10 +11,10 @@ GET /ready is readiness: this instance can do its job right now.
   - rpc: the Soroban RPC endpoint answers getNetwork, and its passphrase is
     the one this service is configured for (a mismatch means every signed
     entry would be for the wrong network)
-  - contract: BRIDLE_CONTRACT_ID is set and is a valid contract address.
-    Checking the deployed contract's version() is pending Bridle Contract
-    v0.2, which adds that function; until then this is reported as
-    "version_check": "unavailable" rather than skipped silently.
+  - contract: BRIDLE_CONTRACT_ID is set and is a valid contract address, and
+    version() and supported_interface() are queried from the deployed contract.
+    A mismatch against EXPECTED_CONTRACT_VERSION / EXPECTED_CONTRACT_INTERFACE
+    logs a warning (or fails readiness when CONTRACT_VERSION_MISMATCH_ACTION=fail).
 It answers 200 when every check passes and 503 otherwise, with the same
 body either way. Results are reused for READY_CACHE_SECONDS.
 """
@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import platform
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from stellar_sdk.strkey import StrKey
 
@@ -37,22 +38,66 @@ from app.config import Settings
 from app.database import get_db
 from app.deps import get_app_settings, get_soroban_client
 from app.schemas import ReadinessResponse
-from app.services.soroban_client import SorobanContractClient
+from app.services.soroban_client import SorobanCallError, SorobanContractClient
 
 logger = logging.getLogger("bridle.health")
 
 router = APIRouter(tags=["meta"])
 
 
-@router.get("/health", summary="Liveness check")
+@router.get(
+    "/health",
+    summary="Liveness check",
+    description="Returns `{\"status\": \"ok\"}` if the HTTP process is alive. Does not check dependencies or count against rate limits.",
+    responses={
+        200: {
+            "description": "Service is alive.",
+            "content": {"application/json": {"example": {"status": "ok"}}},
+        }
+    },
+)
 async def health() -> dict:
     return {"status": "ok"}
 
 
 @router.get(
+    "/version",
+    response_model=VersionResponse,
+    summary="Build and version info",
+    description="Returns the application version, deployed Git commit SHA (from GIT_COMMIT_SHA), and Python runtime version.",
+)
+async def version(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+) -> VersionResponse:
+    return VersionResponse(
+        version=request.app.version,
+        commit_sha=settings.git_commit_sha or None,
+        python_version=platform.python_version(),
+    )
+
+
+@router.get(
     "/ready",
     response_model=ReadinessResponse,
-    responses={503: {"description": "At least one dependency check failed.", "model": ReadinessResponse}},
+    responses={
+        503: {
+            "description": "At least one dependency check failed.",
+            "model": ReadinessResponse,
+            "content": {
+                "application/json": {
+                    "example": {
+                        "status": "not_ready",
+                        "checks": {
+                            "database": {"ok": True},
+                            "rpc": {"ok": False, "error": "TimeoutError"},
+                            "contract": {"ok": True, "contract_id": "C...", "version_check": "unavailable"},
+                        },
+                    }
+                }
+            },
+        }
+    },
     summary="Readiness check",
     description="Checks the database, the Soroban RPC endpoint (and that it serves the configured network) and the contract configuration.",
 )
@@ -74,7 +119,7 @@ async def ready(
 
 async def _run_checks(db: AsyncSession, client: SorobanContractClient, settings: Settings) -> dict[str, Any]:
     async def database() -> dict[str, Any]:
-        await db.execute(text("SELECT 1"))
+        await db.execute(select(literal(1)))
         return {"ok": True}
 
     async def rpc() -> dict[str, Any]:
@@ -84,17 +129,69 @@ async def _run_checks(db: AsyncSession, client: SorobanContractClient, settings:
         return {"ok": True, "network_passphrase": passphrase}
 
     async def contract() -> dict[str, Any]:
-        contract_id = settings.bridle_contract_id
-        if not contract_id:
-            return {"ok": False, "error": "BRIDLE_CONTRACT_ID is not set."}
-        if not StrKey.is_valid_contract(contract_id):
-            return {"ok": False, "error": "BRIDLE_CONTRACT_ID is not a valid contract address."}
-        return {"ok": True, "contract_id": contract_id, "version_check": "unavailable"}
+        return await check_contract_compatibility(client, settings)
 
     names = ("database", "rpc", "contract")
     results = await asyncio.gather(*(_timed(check, settings.ready_check_timeout_seconds) for check in (database, rpc, contract)))
     checks = dict(zip(names, results, strict=True))
     return {"status": "ready" if all(c["ok"] for c in checks.values()) else "not_ready", "checks": checks}
+
+
+async def check_contract_compatibility(client: SorobanContractClient, settings: Settings) -> dict[str, Any]:
+    """Queries version() and supported_interface() from the deployed contract
+    and compares them against configured expectations."""
+    contract_id = settings.bridle_contract_id
+    if not contract_id:
+        return {"ok": False, "error": "BRIDLE_CONTRACT_ID is not set."}
+    if not StrKey.is_valid_contract(contract_id):
+        return {"ok": False, "error": "BRIDLE_CONTRACT_ID is not a valid contract address."}
+
+    try:
+        version, supported_interface = await asyncio.gather(
+            client.get_contract_version(),
+            client.get_supported_interface(),
+        )
+    except SorobanCallError as exc:
+        msg = f"Contract {contract_id} version/interface check unavailable: {exc}"
+        logger.warning(msg)
+        if settings.contract_version_mismatch_action == "fail":
+            return {"ok": False, "contract_id": contract_id, "version_check": "unavailable", "error": msg}
+        return {"ok": True, "contract_id": contract_id, "version_check": "unavailable"}
+
+    mismatches: list[str] = []
+    if settings.expected_contract_version and version != settings.expected_contract_version:
+        mismatches.append(f"version {version!r} != expected {settings.expected_contract_version!r}")
+    if settings.expected_contract_interface and supported_interface != settings.expected_contract_interface:
+        mismatches.append(f"supported_interface {supported_interface!r} != expected {settings.expected_contract_interface!r}")
+
+    if mismatches:
+        reason = f"Contract {contract_id} mismatch: {'; '.join(mismatches)}."
+        logger.warning(reason)
+        if settings.contract_version_mismatch_action == "fail":
+            return {
+                "ok": False,
+                "contract_id": contract_id,
+                "version": version,
+                "supported_interface": supported_interface,
+                "version_check": "mismatch",
+                "error": reason,
+            }
+        return {
+            "ok": True,
+            "contract_id": contract_id,
+            "version": version,
+            "supported_interface": supported_interface,
+            "version_check": "mismatch",
+            "warning": reason,
+        }
+
+    return {
+        "ok": True,
+        "contract_id": contract_id,
+        "version": version,
+        "supported_interface": supported_interface,
+        "version_check": "ok",
+    }
 
 
 async def _timed(check: Callable[[], Awaitable[dict[str, Any]]], timeout: float) -> dict[str, Any]:
