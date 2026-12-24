@@ -6,6 +6,9 @@ the payment**. This document records what the x402 protocol requires (from
 the sources linked below, read on 2026-12-04), how Bridle fits in, and the
 limits of the guarantee.
 
+Building a paid API that accepts x402 payments from Bridle agents? See the
+seller guide in [docs/X402_SELLER.md](X402_SELLER.md).
+
 ## What x402 specifies (v2, Stellar "exact" scheme)
 
 Sources:
@@ -70,6 +73,8 @@ agent                 Bridle relay              Bridle contract        paid API 
   | (only if approved) sign the transfer auth entry
   | GET /data + PAYMENT-SIGNATURE ------------------------------------------>| /settle ->|
   |<---------------------------------------------------- 200 PAYMENT-RESPONSE|<----------|
+  | POST /relay/x402/settlement ->| stores settlement_tx_hash on the log row
+  |<-- 200 updated transaction ---|
 ```
 
 1. **Parse and select.** Decode `PAYMENT-REQUIRED`; keep `accepts` entries
@@ -99,6 +104,14 @@ agent                 Bridle relay              Bridle contract        paid API 
 5. **Pay.** Retry the original request once with `PAYMENT-SIGNATURE`. A
    second 402 raises `X402PaymentFailed`; the SDK never pays twice for one
    `fetch()`.
+6. **Report settlement.** On a successful `PAYMENT-RESPONSE`, the SDK extracts
+   the 64-hex `transaction` hash, exposes it as
+   `result.payment.settlement_tx_hash`, and reports it to
+   `POST /relay/x402/settlement` with the `transaction_id` from step 3. The
+   relay validates the format and stores it on the approved transaction row
+   (shown as `settlement_tx_hash` in `/transactions` responses). Reporting is
+   best-effort: the payment already happened, so a relay failure does not
+   change a successful `fetch()` result.
 
 ## Trust model: a gate and a record, not atomic enforcement
 
@@ -137,8 +150,6 @@ and it needs agent accounts that are contracts rather than plain keypairs.
 - x402 v1 (`X-PAYMENT`), which the Stellar scheme does not support anyway.
 - Non-sponsored fees (`areFeesSponsored: false`), which the spec says do not
   exist yet.
-- Reporting the settlement transaction hash back to the relay so the log row
-  links the x402 transfer (tracked as an issue).
 - `preview_spend` (needs Bridle Contract v0.2).
 
 ## Sequence Diagram (`BridleClient.fetch`)
@@ -175,4 +186,6 @@ sequenceDiagram
     SDK->>SDK: Verify & sign payment transaction auth entry
     SDK->>PaidAPI: Retry GET resource (PAYMENT-SIGNATURE header)
     PaidAPI-->>SDK: 200 OK + PAYMENT-RESPONSE (or 402 / settlement failure -> X402PaymentFailed)
+    SDK->>Relay: POST /relay/x402/settlement (transaction_id, settlement_tx_hash)
+    Relay-->>SDK: 200 OK (updated transaction row)
 ```
