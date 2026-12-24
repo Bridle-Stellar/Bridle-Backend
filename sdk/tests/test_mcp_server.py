@@ -106,6 +106,45 @@ async def test_relay_errors_are_tool_errors():
     assert "502" in _text(result)
 
 
+async def test_status_resource_is_listed_and_returns_policy_json():
+    policy_body = {
+        "token": "native",
+        "daily_cap": 1000,
+        "per_call_max": 200,
+        "spent_today": 100,
+        "remaining_today": 900,
+        "kill_switch_active": False,
+    }
+    relay = Relay(body=policy_body)
+    server = build_server(MCPSettings(relay_url=RELAY), http_factory=relay.factory())
+
+    async with Client(server) as c:
+        listed = await c.list_resources()
+        by_uri = {str(r.uri): r for r in listed.resources}
+        assert "bridle://status" in by_uri
+        assert by_uri["bridle://status"].mime_type == "application/json"
+
+        read_result = await c.read_resource("bridle://status")
+
+    assert len(read_result.contents) == 1
+    content = read_result.contents[0]
+    assert str(content.uri) == "bridle://status"
+    assert content.mime_type == "application/json"
+    assert json.loads(content.text) == policy_body
+    (request,) = relay.requests
+    assert request.url.path == "/policy"
+    assert request.headers["X-API-Key"] == "brdl_test"
+
+
+async def test_status_resource_surfaces_relay_errors():
+    relay = Relay(status=502, body={"detail": {"error": "policy_unavailable"}})
+    server = build_server(MCPSettings(relay_url=RELAY), http_factory=relay.factory())
+
+    async with Client(server) as c:
+        with pytest.raises(Exception, match="502"):
+            await c.read_resource("bridle://status")
+
+
 async def test_pay_approved():
     fake = FakeBridle(
         pay_result=PaymentResult(
