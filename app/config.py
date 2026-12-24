@@ -10,6 +10,7 @@ secret or network-specific value — that defeats the point.
 import re
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -87,6 +88,7 @@ class Settings(BaseSettings):
     # --- Policy pre-check cache -------------------------------------------------
     policy_cache_ttl_seconds: float = Field(
         default=2.0,
+        gt=0,
         description=(
             "How long a fetched policy snapshot (allowlist, caps, kill switch, current spend) is "
             "reused before re-reading it from the chain. This is a latency optimization for the "
@@ -97,6 +99,7 @@ class Settings(BaseSettings):
 
     auth_entry_validity_ledgers: int = Field(
         default=60,
+        ge=1,
         description=(
             "How many ledgers past the current one a prepared authorization entry stays valid "
             "for (~5 minutes at Stellar's ~5s ledger close time). This is the window an agent has "
@@ -109,6 +112,7 @@ class Settings(BaseSettings):
     # --- Sync worker -------------------------------------------------------------
     sync_poll_interval_seconds: float = Field(
         default=5.0,
+        gt=0,
         description=(
             "How often the background worker polls the contract for new events. Lower values "
             "shrink the window where an out-of-band spend (e.g. manual CLI testing) is missing "
@@ -128,6 +132,7 @@ class Settings(BaseSettings):
     )
     request_timeout_seconds: float = Field(
         default=8.0,
+        gt=0,
         description=(
             "Overall budget for a single /relay call, including RPC round trips. This sits in a "
             "payment hot path: a typical Soroban RPC round trip on testnet is 200-800ms, and a "
@@ -199,6 +204,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_safety(self) -> "Settings":
+        rpc_url = urlsplit(self.soroban_rpc_url)
+        if rpc_url.scheme not in {"http", "https"} or not rpc_url.hostname:
+            raise ValueError("SOROBAN_RPC_URL must be a valid HTTP or HTTPS URL.")
         if self.bridle_auth_disabled and self.bridle_env == "production":
             raise ValueError("BRIDLE_AUTH_DISABLED=true is refused when BRIDLE_ENV=production.")
         for digest in self.api_key_digests:

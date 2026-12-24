@@ -89,6 +89,10 @@ async def test_v0_1_database_is_adopted_and_keeps_its_rows(tmp_path):
             "VALUES ('tx1', 'GDEST', 'native', 5.0, 'APPROVED', 'relay', '2026-10-08 12:00:00')"
         )
         con.execute("INSERT INTO sync_cursor (id, last_ledger, updated_at) VALUES ('default', 123, '2026-10-08 12:00:00')")
+        con.execute(
+            "INSERT INTO contract_events (id, ledger, event_type, topic, data, ingested_at) "
+            "VALUES ('event1', 456, 'spend', 'topic', '{}', '2026-10-08 12:00:00')"
+        )
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
     await migrate(engine)
@@ -96,12 +100,28 @@ async def test_v0_1_database_is_adopted_and_keeps_its_rows(tmp_path):
     async with engine.connect() as connection:
         tx = (await connection.execute(text("SELECT status, amount FROM transactions WHERE id = 'tx1'"))).one()
         cursor = (await connection.execute(text("SELECT last_ledger FROM sync_cursor"))).scalar_one()
+        event = (await connection.execute(text("SELECT ledger FROM contract_events WHERE id = 'event1'"))).scalar_one()
+        constraint_state = await connection.run_sync(
+            lambda c: (
+                inspect(c).get_pk_constraint("transactions")["constrained_columns"],
+                [(column["name"], column["nullable"]) for column in inspect(c).get_columns("transactions")],
+                inspect(c).get_indexes("transactions"),
+            )
+        )
     await engine.dispose()
 
     assert revision == _head()
     _assert_no_model_drift(diff)
     assert tuple(tx) == ("APPROVED", 5.0)
     assert cursor == 123
+    assert event == 456
+    pk, columns, indexes = constraint_state
+    assert pk == ["id"]
+    assert dict(columns)["destination"] is False
+    assert dict(columns)["amount"] is False
+    assert {"ix_transactions_destination_created_at", "ix_transactions_status_created_at"} <= {
+        index["name"] for index in indexes
+    }
 
 
 async def test_migrate_is_idempotent(tmp_path):

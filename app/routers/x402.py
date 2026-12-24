@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from stellar_sdk.strkey import StrKey
 
@@ -73,6 +73,7 @@ def _normalize_settlement_tx_hash(value: str | None) -> str | None:
 )
 async def prepare_x402(
     payload: X402PrepareRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     client: SorobanContractClient = Depends(get_soroban_client),
     cache: PolicyStateCache = Depends(get_policy_cache),
@@ -120,6 +121,10 @@ async def prepare_x402(
         logger.exception("Failed to prepare x402 payment")
         raise HTTPException(status_code=502, detail=f"Could not prepare payment: {exc}") from exc
 
+    app_state = getattr(request.app.state, "x402_gates", None)
+    if app_state is not None:
+        app_state.add((payload.agent_public_key, payload.pay_to, payload.asset, amount))
+
     return X402Prepared(
         network_passphrase=settings.network_passphrase,
         spend_auth_entry_xdr=spend.entry_xdr,
@@ -137,11 +142,12 @@ async def prepare_x402(
     summary="Check and record an x402 payment on-chain",
     description=(
         "Submits the agent-signed check_and_record_spend. On approval the spend is recorded on-chain and the agent may "
-        "sign and send the x402 payment; this relay does not move the funds."
+        "sign and send the x402 payment; this relay does not move the funds. A matching /prepare gate is required."
     ),
 )
 async def authorize_x402(
     payload: X402AuthorizeRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     client: SorobanContractClient = Depends(get_soroban_client),
     cache: PolicyStateCache = Depends(get_policy_cache),
@@ -160,6 +166,12 @@ async def authorize_x402(
     )
     if (decoded.contract_id, decoded.function_name, decoded.args, decoded.authorizer) != expected:
         raise HTTPException(status_code=400, detail="Signed spend authorization does not match the declared payment.")
+
+    gate = (payload.agent_public_key, payload.pay_to, payload.asset, amount)
+    gates = getattr(request.app.state, "x402_gates", None)
+    if gates is None or gate not in gates:
+        raise HTTPException(status_code=400, detail="x402 payment was not prepared by the relay.")
+    gates.remove(gate)
 
     precheck = precheck_payment(await cache.get(), payload.pay_to, amount)
     if not precheck.approved:

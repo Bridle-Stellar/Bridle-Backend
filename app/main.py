@@ -38,6 +38,7 @@ async def lifespan(app: FastAPI):
     client = SorobanContractClient(settings)
     app.state.soroban_client = client
     app.state.policy_cache = PolicyStateCache(client, settings.policy_cache_ttl_seconds)
+    app.state.x402_gates = set()
 
     if settings.bridle_contract_id and StrKey.is_valid_contract(settings.bridle_contract_id):
         try:
