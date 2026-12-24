@@ -50,6 +50,7 @@ v0.2.0 compatibility and `POST /policy/preview` are not in this release.
   SQLite backups).
 - SDK: `BridleClient(api_key=...)`, `BridleAuthError` (401) and
   `BridleRateLimited` (429, with `retry_after`).
+- SDK API reference, generated from docstrings with pdoc and built in CI.
 
 ### Changed
 

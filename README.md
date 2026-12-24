@@ -539,6 +539,8 @@ request:
   It then installs the `mcp` extra and runs the MCP server tests.
 - **integrations** (Python 3.12, 3.13): installs the SDK with LangChain and
   CrewAI, type-checks the adapters and runs their tests.
+- **sdk api reference**: builds the SDK's API docs from its docstrings with pdoc
+  and uploads them as the `sdk-api-reference` artifact.
 - **dependency audit**: `pip-audit` against both lock files.
 
 ### Dependencies
