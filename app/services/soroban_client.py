@@ -80,6 +80,9 @@ EVENT_AGENT_REMOVED = "agent_removed"
 EVENT_OWNERSHIP_TRANSFER_PROPOSED = "ownership_transfer_proposed"
 EVENT_OWNERSHIP_TRANSFER_CANCELLED = "ownership_transfer_cancelled"
 EVENT_OWNERSHIP_TRANSFERRED = "ownership_transferred"
+EVENT_PREVIEW_SPEND = "preview_spend"
+EVENT_CANCEL_OWNERSHIP_TRANSFER = "cancel_ownership_transfer"
+EVENT_EXTEND_TTL = "extend_ttl"
 
 KNOWN_CONTRACT_EVENTS: frozenset[str] = frozenset(
     {
@@ -316,6 +319,46 @@ class SorobanContractClient:
             ],
             authorizer=agent,
         )
+
+    async def prepare_preview_spend(
+        self, agent: str, destination: str, token_contract_id: str, amount: int
+    ) -> dict:
+        """Preview check_and_record_spend without actually recording it on-chain.
+
+        Returns a dict with the expected spend outcome (approved/rejected,
+        spent_today, remaining_today) so the caller can decide whether to
+        proceed. The contract's preview function returns a SpendReceipt-like
+        map; we decode it here the same way we decode the actual spend outcome.
+        """
+        result = await self._simulate_read(CONTRACT_FN_PREVIEW_SPEND, [
+            scval.to_address(agent),
+            scval.to_address(destination),
+            scval.to_address(token_contract_id),
+            scval.to_int128(amount),
+        ])
+        return _parse_preview_spend(result)
+
+    async def prepare_cancel_ownership_transfer(self, current_owner: str, new_owner: str) -> dict:
+        """Cancel a pending ownership transfer.
+
+        Returns a dict with the result of the cancellation.
+        """
+        result = await self._simulate_read(CONTRACT_FN_CANCEL_OWNERSHIP_TRANSFER, [
+            scval.to_address(current_owner),
+            scval.to_address(new_owner),
+        ])
+        return _parse_cancel_ownership_transfer(result)
+
+    async def prepare_extend_ttl(self, authorizer: str, extra_ledgers: int) -> dict:
+        """Extend the TTL (authorization entry validity) for a given authorizer.
+
+        Returns a dict with the result of the TTL extension.
+        """
+        result = await self._simulate_read(CONTRACT_FN_EXTEND_TTL, [
+            scval.to_address(authorizer),
+            scval.to_int32(extra_ledgers),
+        ])
+        return _parse_extend_ttl(result)
 
     async def prepare_transfer(self, agent: str, destination: str, token_contract_id: str, amount: int) -> PreparedAuthorization:
         return await self._prepare_authorization(
