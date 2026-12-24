@@ -13,14 +13,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from stellar_sdk.strkey import StrKey
 
 from app.config import get_settings
 from app.database import init_db
 from app.logging_config import REQUEST_ID_HEADER, configure_logging, request_context_middleware
 from app.routers import health, metrics, policy, relay, transactions, x402
-from app.security import RateLimiters, limit_by_ip, log_startup_security_warnings, require_api_key
+from app.security import RateLimiters, limit_by_ip, log_startup_security_warnings, require_api_key, security_headers_middleware
 from app.services.policy_cache import PolicyStateCache
 from app.services.soroban_client import SorobanContractClient
 from app.services.sync_worker import SyncWorker
@@ -39,6 +38,22 @@ async def lifespan(app: FastAPI):
     client = SorobanContractClient(settings)
     app.state.soroban_client = client
     app.state.policy_cache = PolicyStateCache(client, settings.policy_cache_ttl_seconds)
+    app.state.x402_gates = set()
+
+    if settings.bridle_contract_id and StrKey.is_valid_contract(settings.bridle_contract_id):
+        try:
+            contract_check = await health.check_contract_compatibility(client, settings)
+        except Exception:  # noqa: BLE001 - startup version check should not crash unless configured to fail
+            logger.warning("Startup contract version check failed unexpectedly", exc_info=True)
+            if settings.contract_version_mismatch_action == "fail":
+                await client.close()
+                raise
+            app.state.contract_version_check = None
+        else:
+            if not contract_check["ok"] and settings.contract_version_mismatch_action == "fail":
+                await client.close()
+                raise RuntimeError(contract_check["error"])
+            app.state.contract_version_check = contract_check
 
     worker = SyncWorker(client, settings)
     app.state.sync_worker = worker
@@ -68,88 +83,9 @@ app = FastAPI(
 
 app.state.rate_limiters = RateLimiters(_settings)
 
-
-class RequestBodySizeLimitMiddleware:
-    """Reject HTTP requests whose body exceeds ``max_body_bytes`` with 413.
-
-    Checks ``Content-Length`` upfront when present and also enforces the limit
-    while reading chunks before forwarding to the downstream app, so chunked or
-    misdeclared bodies cannot exhaust memory or reach FastAPI's body parser.
-    """
-
-    def __init__(self, app: ASGIApp, max_body_bytes: int) -> None:
-        self.app = app
-        self.max_body_bytes = max_body_bytes
-
-    def _too_large_response(self) -> JSONResponse:
-        return JSONResponse(
-            status_code=413,
-            content={
-                "detail": {
-                    "error": "payload_too_large",
-                    "message": f"Request body exceeds maximum allowed size of {self.max_body_bytes} bytes.",
-                }
-            },
-        )
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-
-        for header_name, header_value in scope.get("headers", ()):
-            if header_name.lower() == b"content-length":
-                try:
-                    content_length = int(header_value)
-                except ValueError:
-                    break
-                if content_length > self.max_body_bytes:
-                    response = self._too_large_response()
-                    await response(scope, receive, send)
-                    return
-                break
-
-        chunks: list[bytes] = []
-        bytes_received = 0
-        disconnected = False
-
-        while True:
-            message = await receive()
-            msg_type = message["type"]
-            if msg_type == "http.disconnect":
-                disconnected = True
-                break
-            if msg_type == "http.request":
-                chunk = message.get("body", b"")
-                bytes_received += len(chunk)
-                if bytes_received > self.max_body_bytes:
-                    response = self._too_large_response()
-                    await response(scope, receive, send)
-                    return
-                if chunk:
-                    chunks.append(chunk)
-                if not message.get("more_body", False):
-                    break
-
-        body = b"".join(chunks)
-        body_sent = False
-
-        async def replay_receive() -> Message:
-            nonlocal body_sent
-            if not body_sent:
-                body_sent = True
-                if disconnected and not body:
-                    return {"type": "http.disconnect"}
-                return {"type": "http.request", "body": body, "more_body": False}
-            return await receive()
-
-        await self.app(scope, replay_receive, send)
-
-
-# Registered before request_context_middleware and CORS so CORS headers and
-# request IDs/logging also apply to 413/401/429 responses, while body size is
-# enforced before any route handler or payload parsing runs.
-app.add_middleware(RequestBodySizeLimitMiddleware, max_body_bytes=_settings.max_request_body_bytes)
+# The last one registered is the outermost. CORS wraps the request context so
+# its headers are also on 401/429 responses; the security headers wrap CORS so
+# they are also on the preflight responses CORS answers itself.
 app.middleware("http")(request_context_middleware)
 app.add_middleware(
     CORSMiddleware,
@@ -158,6 +94,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=[REQUEST_ID_HEADER, "Retry-After"],
 )
+app.middleware("http")(security_headers_middleware)
 
 # Order matters: the per-IP limit runs before the key check, so guessing
 # keys is rate limited too.
@@ -165,6 +102,7 @@ _protected = [Depends(limit_by_ip), Depends(require_api_key)]
 app.include_router(relay.router, dependencies=_protected)
 app.include_router(x402.router, dependencies=_protected)
 app.include_router(transactions.router, dependencies=_protected)
+app.include_router(agents.router, dependencies=_protected)
 app.include_router(policy.router, dependencies=[Depends(limit_by_ip)])
 app.include_router(health.router)  # probes: no key, no rate limit
 app.include_router(metrics.router, dependencies=_protected)
