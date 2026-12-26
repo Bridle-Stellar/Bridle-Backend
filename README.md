@@ -357,6 +357,12 @@ for tests or single-shot scripts — this is also what the test suite does.
 
 ## Endpoints
 
+### Outbound contract-event webhooks
+
+Webhook delivery is off by default. Set `WEBHOOK_ENABLED=true`, provide a comma-separated `WEBHOOK_URLS` list, and set `WEBHOOK_SECRET`. The backend sends JSON notifications for `spend_rejected` and `kill_switch_toggled` events discovered by the sync worker. Each request includes `X-Bridle-Event`, a unique `X-Bridle-Delivery`, and `X-Bridle-Signature: sha256=<HMAC-SHA256>` over the exact request body. Receivers should verify the signature with a constant-time comparison before processing the event.
+
+Failed or non-2xx requests retry with capped exponential backoff. Every attempt's final status is retained in the `webhook_deliveries` database table. Webhook targets are checked before delivery: credentials, redirects, non-default ports, and hostnames resolving to private, loopback, link-local, multicast, reserved, or unspecified addresses are rejected to prevent SSRF.
+
 Full request/response schemas are in `/docs` (OpenAPI, auto-generated
 from `app/schemas.py`). Payments require signing, so they can't be
 demonstrated with plain curl — use the SDK (see below) or the equivalent
