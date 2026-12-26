@@ -1,0 +1,20 @@
+{
+  "name": "Bridle Backend",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "workspace",
+  "workspaceFolder": "/workspaces/Bridle-Backend",
+  "shutdownAction": "stopCompose",
+  "forwardPorts": [8000, 5432],
+  "portsAttributes": {
+    "8000": {
+      "label": "Bridle API",
+      "onAutoForward": "notify"
+    },
+    "5432": {
+      "label": "PostgreSQL test database",
+      "onAutoForward": "silent"
+    }
+  },
+  "remoteUser": "root",
+  "postCreateCommand": "python -m pip check && python -m alembic upgrade head"
+}

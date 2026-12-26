@@ -8,6 +8,26 @@ get reviewed fastest.
 
 You need Python 3.11 or newer.
 
+### Devcontainer
+
+The repository includes a contributor devcontainer with Python 3.12.8, the
+hash-locked development dependencies, the editable SDK, and a PostgreSQL 16
+test database. Open the repository in VS Code or another Dev Container client
+and choose **Reopen in Container**. The container applies the current Alembic
+migrations after creation and exposes the API on `http://127.0.0.1:8000`.
+
+The database is available inside the workspace as `db:5432` and is configured
+automatically through `DATABASE_URL`. The test suite keeps the sync worker off
+by default, so it does not contact Stellar. Run the normal checks from the
+workspace:
+
+```bash
+ruff check .
+ruff format --check .
+mypy
+pytest --cov
+```
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate        # .venv\Scripts\activate on Windows
