@@ -28,6 +28,7 @@ from app.services.soroban_client import (
     SorobanContractClient,
     parse_reject_reason,
 )
+from app.services.webhooks import WebhookDispatcher
 
 logger = logging.getLogger("bridle.sync_worker")
 
@@ -93,6 +94,11 @@ class SyncWorker:
             cursor.last_ledger = max(e.ledger for e in events) + 1
             await db.commit()
 
+        if self._settings is not None:
+            dispatcher = WebhookDispatcher(self._settings)
+            for event in events:
+                await dispatcher.dispatch(event)
+
         logger.info("Sync worker ingested %d event(s), cursor now at ledger %d", len(events), cursor.last_ledger)
         return len(events)
 
@@ -118,16 +124,6 @@ async def _ingest_event(db, event: RawContractEvent) -> None:
             data=json.dumps(event.data),
         )
     )
-    if exists is None:
-        db.add(
-            ContractEvent(
-                ledger=event.ledger,
-                event_type=event.event_type,
-                topic=event.topic,
-                data=serialized_data,
-            )
-        )
-
     if event.event_type in (EVENT_SPEND_APPROVED, EVENT_SPEND_REJECTED):
         await _ingest_spend_event(db, event)
     # Every other confirmed event (daily_cap_updated, per_call_max_updated,

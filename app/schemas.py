@@ -6,10 +6,11 @@ field descriptions here are user-facing documentation, not just comments.
 """
 
 import unicodedata
+from typing import Annotated
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from app.models import AGENT_LABEL_MAX_LENGTH, PaymentStatus, RejectionReason
 
@@ -427,6 +428,10 @@ class AgentSpend(BaseModel):
     agent: str | None = Field(description="Agent Stellar address, or null for spends without an agent (e.g., from sync worker).")
     total_spent: float
     payment_count: int
+
+
+class AgentSummaryResponse(BaseModel):
+    by_agent: list[AgentSpend]
 
 
 class StatsResponse(BaseModel):

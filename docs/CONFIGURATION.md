@@ -18,6 +18,13 @@ See [`.env.example`](../.env.example) for a copy-paste template, and [`docs/DEPL
 | `AUTH_ENTRY_VALIDITY_LEDGERS` | `auth_entry_validity_ledgers` | `int` | `60` | `120` | Adjust the validity window (~5 min at ~5s/ledger) for agents to sign and return prepared auth entries from `/relay/prepare`. |
 | `SYNC_POLL_INTERVAL_SECONDS` | `sync_poll_interval_seconds` | `float` | `5.0` | `15.0` | Lower to catch out-of-band spends faster; raise to reduce Soroban RPC polling load. |
 | `SYNC_WORKER_ENABLED` | `sync_worker_enabled` | `bool` | `True` | `false` | Set to `false` to disable the background event-sync worker (e.g. in tests). |
+| `WEBHOOK_ENABLED` | `webhook_enabled` | `bool` | `False` | `false` | Enable signed outbound notifications for `spend_rejected` and `kill_switch_toggled` events. |
+| `WEBHOOK_URLS` | `webhook_urls` | comma-separated URLs | empty | `false` | Destination URLs. Local/private/link-local DNS addresses, credentials, redirects, and non-default ports are rejected. |
+| `WEBHOOK_SECRET` | `webhook_secret` | string | empty | `false` | HMAC-SHA256 signing secret; required when webhooks are enabled. |
+| `WEBHOOK_TIMEOUT_SECONDS` | `webhook_timeout_seconds` | float | `5` | `false` | Per-attempt outbound request timeout. |
+| `WEBHOOK_MAX_ATTEMPTS` | `webhook_max_attempts` | int | `4` | `false` | Maximum attempts per URL, including the initial request. |
+| `WEBHOOK_RETRY_BACKOFF_SECONDS` | `webhook_retry_backoff_seconds` | float | `1` | `false` | Initial exponential retry delay. |
+| `WEBHOOK_RETRY_BACKOFF_CAP_SECONDS` | `webhook_retry_backoff_cap_seconds` | float | `30` | `false` | Maximum retry delay. |
 | `CORS_ALLOW_ORIGINS` | `cors_allow_origins` | `str` (comma-separated) | `"*"` | `https://dashboard.example.com` | Always restrict in production to the exact origin(s) allowed to call the API from a browser. |
 | `REQUEST_TIMEOUT_SECONDS` | `request_timeout_seconds` | `float` | `8.0` | `10.0` | Overall time budget for a single `/relay` call, including RPC round trips. Investigate RPC latency before raising. |
 | `BRIDLE_ENV` | `bridle_env` | `Literal["development", "test", "production"]` | `"development"` | `production` | Set to `production` when deploying (`production` refuses unsafe switches like `BRIDLE_AUTH_DISABLED=true`), or `test` in test suites. |

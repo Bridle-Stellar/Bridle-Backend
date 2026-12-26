@@ -226,6 +226,15 @@ class Settings(BaseSettings):
 
     metrics_enabled: bool = Field(default=True, description="Serve Prometheus metrics at GET /metrics (API key required).")
 
+    # --- outbound contract-event webhooks -----------------------------------------
+    webhook_enabled: bool = Field(default=False, description="Enable outbound webhooks for rejected spends and kill-switch changes.")
+    webhook_urls: str = Field(default="", description="Comma-separated HTTP(S) webhook URLs. Disabled by default.")
+    webhook_secret: str = Field(default="", description="Secret used to HMAC-sign webhook payloads. Required when webhooks are enabled.")
+    webhook_timeout_seconds: float = Field(default=5.0, gt=0, description="Per-attempt timeout for an outbound webhook request.")
+    webhook_max_attempts: int = Field(default=4, ge=1, le=10, description="Maximum delivery attempts per configured webhook URL.")
+    webhook_retry_backoff_seconds: float = Field(default=1.0, ge=0, description="Initial exponential retry delay for failed webhook deliveries.")
+    webhook_retry_backoff_cap_seconds: float = Field(default=30.0, ge=0, description="Maximum delay between webhook retries.")
+
     # --- Logging -------------------------------------------------------------------------
     log_level: str = Field(default="INFO", description="Root log level (DEBUG, INFO, WARNING, ...).")
     log_format: Literal["json", "text"] = Field(
@@ -245,6 +254,8 @@ class Settings(BaseSettings):
             raise ValueError("SOROBAN_RPC_URL must be a valid HTTP or HTTPS URL.")
         if self.bridle_auth_disabled and self.bridle_env == "production":
             raise ValueError("BRIDLE_AUTH_DISABLED=true is refused when BRIDLE_ENV=production.")
+        if self.webhook_enabled and (not self.webhook_urls_list or not self.webhook_secret):
+            raise ValueError("WEBHOOK_ENABLED=true requires WEBHOOK_URLS and WEBHOOK_SECRET.")
         if "*" in self.cors_origins_list:
             if self.cors_allow_credentials:
                 raise ValueError("CORS_ALLOW_ORIGINS cannot contain '*' when CORS_ALLOW_CREDENTIALS=true.")
@@ -271,6 +282,10 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+
+    @property
+    def webhook_urls_list(self) -> list[str]:
+        return [url.strip() for url in self.webhook_urls.split(",") if url.strip()]
 
     @property
     def api_key_digests(self) -> list[str]:

@@ -38,7 +38,7 @@ from stellar_sdk.strkey import StrKey
 from app.config import Settings
 from app.database import get_db
 from app.deps import get_app_settings, get_soroban_client
-from app.schemas import ReadinessResponse
+from app.schemas import ReadinessResponse, VersionResponse
 from app.services.soroban_client import SorobanCallError, SorobanContractClient
 
 logger = logging.getLogger("bridle.health")
